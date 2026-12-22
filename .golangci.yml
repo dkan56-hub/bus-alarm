@@ -1,0 +1,9 @@
+version: "2"
+linters:
+  settings:
+    errcheck:
+      # 응답 본문·연결 닫기와 HTTP 응답 쓰기 실패는 처리할 방법이 없다.
+      exclude-functions:
+        - (io.ReadCloser).Close
+        - (*github.com/redis/go-redis/v9.Client).Close
+        - fmt.Fprintf

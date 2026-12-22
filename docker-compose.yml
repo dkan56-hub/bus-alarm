@@ -1,0 +1,67 @@
+# 로컬 실행: cp .env.example .env && docker compose up --build
+# 엔진 2대(engine 서비스 replicas)가 가짜 버스 API·가짜 텔레그램과 함께 돈다.
+x-app: &app
+  build: { context: ., args: { APP: engine } }
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  environment: &app-env
+    DATABASE_URL: postgres://busalarm:${POSTGRES_PASSWORD}@postgres:5432/busalarm?sslmode=disable
+    REDIS_ADDR: redis:6379
+    INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
+    TELEGRAM_API_URL: ${TELEGRAM_API_URL}
+    TELEGRAM_TOKEN: ${TELEGRAM_TOKEN}
+    BUS_API_URL: ${BUS_API_URL}
+    BUS_API_DAILY_LIMIT: ${BUS_API_DAILY_LIMIT}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: busalarm
+      POSTGRES_USER: busalarm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # ponytail: 빈 볼륨에서 처음 뜰 때만 migrations/*.sql을 실행한다. 운영 전 마이그레이션 도구로 바꾼다.
+    volumes:
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "busalarm", "-d", "busalarm"]
+      interval: 2s
+      retries: 30
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+    ports: ["6379:6379"]
+
+  api:
+    <<: *app
+    build: { context: ., args: { APP: api } }
+    ports: ["8080:8080"]
+
+  engine:
+    <<: *app
+    deploy: { replicas: 2 }
+    ports: ["9090"]   # 호스트 포트는 docker compose port --index 1 engine 9090
+
+  fakebus:
+    build: { context: ., args: { APP: fakes } }
+    environment:
+      FAKE: bus
+      FAKE_ARRIVALS: '{"ST100":[{"routeNo":"146","vehicleId":"V1","remainingStops":2},{"routeNo":"360","vehicleId":"V9","remainingStops":6}],"ST200":[{"routeNo":"146","vehicleId":"V7","remainingStops":1}]}'
+    ports: ["8081:8080"]
+
+  faketelegram:
+    build: { context: ., args: { APP: fakes } }
+    environment:
+      FAKE: telegram
+    ports: ["8082:8080"]
+
+volumes:
+  pgdata:

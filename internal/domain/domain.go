@@ -1,0 +1,132 @@
+// Package domain은 예약 규칙, 알림 조건, 멱등 키를 담는다. 외부 의존 없음.
+package domain
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Seoul은 MVP의 유일한 시간대다. 예약의 timezone 컬럼도 이 값만 쓴다.
+var Seoul = mustLoad("Asia/Seoul")
+
+func mustLoad(name string) *time.Location {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}
+
+// Reservation은 "요일·시간대 동안 이 정류소의 이 버스가 N정거장 이내면 알려 줘"라는 예약이다.
+type Reservation struct {
+	ID          int64          `json:"id"`
+	ChatID      int64          `json:"chatId"`
+	StopID      string         `json:"stopId"`
+	RouteNo     string         `json:"routeNo"`
+	Weekdays    []time.Weekday `json:"weekdays"` // 0=일 … 6=토
+	Start       Clock          `json:"start"`    // 포함
+	End         Clock          `json:"end"`      // 제외
+	StopsBefore int            `json:"stopsBefore"`
+	Active      bool           `json:"active"`
+}
+
+// Clock은 하루 안의 시각(분 단위)이다. JSON은 "07:30".
+type Clock int
+
+func ParseClock(s string) (Clock, error) {
+	if s == "24:00" { // 하루 끝까지 감시하는 끝 시각
+		return 24 * 60, nil
+	}
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return 0, fmt.Errorf("시각 형식은 HH:MM: %q", s)
+	}
+	return Clock(t.Hour()*60 + t.Minute()), nil
+}
+
+func (c Clock) String() string { return fmt.Sprintf("%02d:%02d", int(c)/60, int(c)%60) }
+
+func (c Clock) MarshalJSON() ([]byte, error) { return []byte(`"` + c.String() + `"`), nil }
+
+func (c *Clock) UnmarshalJSON(b []byte) error {
+	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' {
+		return fmt.Errorf("시각은 문자열 \"HH:MM\": %s", b)
+	}
+	v, err := ParseClock(string(b[1 : len(b)-1]))
+	*c = v
+	return err
+}
+
+const MaxStopsBefore = 20
+
+// Validate는 저장 전에 예약 규칙을 확인한다. DB CHECK와 같은 규칙이다.
+func (r Reservation) Validate() error {
+	switch {
+	case r.ChatID == 0:
+		return errors.New("chatId가 필요합니다")
+	case r.StopID == "" || r.RouteNo == "":
+		return errors.New("stopId와 routeNo가 필요합니다")
+	case len(r.Weekdays) == 0:
+		return errors.New("요일을 하나 이상 고르세요")
+	case r.Start < 0 || r.End > 24*60:
+		return errors.New("시각 범위가 잘못되었습니다")
+	case r.Start >= r.End:
+		// MVP: 자정을 넘는 시간대(예: 23:30~00:30)는 받지 않는다. 두 예약으로 나눠 등록한다.
+		return errors.New("끝 시각은 시작 시각보다 늦어야 합니다(자정 넘김 불가)")
+	case r.StopsBefore < 1 || r.StopsBefore > MaxStopsBefore:
+		return fmt.Errorf("몇 정거장 전은 1~%d", MaxStopsBefore)
+	}
+	for _, d := range r.Weekdays {
+		if d < time.Sunday || d > time.Saturday {
+			return fmt.Errorf("요일 값은 0~6: %d", d)
+		}
+	}
+	return nil
+}
+
+// WatchingAt은 now(어느 시간대든)를 서울 시각으로 바꿔 이 예약의 감시 시간대 안인지 본다.
+func (r Reservation) WatchingAt(now time.Time) bool {
+	if !r.Active {
+		return false
+	}
+	local := now.In(Seoul)
+	m := Clock(local.Hour()*60 + local.Minute())
+	if m < r.Start || m >= r.End {
+		return false
+	}
+	for _, d := range r.Weekdays {
+		if d == local.Weekday() {
+			return true
+		}
+	}
+	return false
+}
+
+// ServiceDate는 멱등 키와 발송 기록에 쓰는 서울 기준 날짜다.
+func ServiceDate(now time.Time) string { return now.In(Seoul).Format(time.DateOnly) }
+
+// Arrival은 공공 API 정류소 조회 결과의 버스 한 대다.
+type Arrival struct {
+	RouteNo        string `json:"routeNo"`
+	VehicleID      string `json:"vehicleId"`
+	RemainingStops int    `json:"remainingStops"`
+}
+
+// ShouldNotify는 이 버스가 예약 조건(같은 노선, N정거장 이내)에 맞는지 본다.
+func (r Reservation) ShouldNotify(a Arrival) bool {
+	return a.RouteNo == r.RouteNo && a.VehicleID != "" && a.RemainingStops >= 0 && a.RemainingStops <= r.StopsBefore
+}
+
+// SentKey는 같은 날 같은 차량으로 두 번 알리지 않기 위한 멱등 키다.
+func SentKey(reservationID int64, date, vehicleID string) string {
+	return fmt.Sprintf("sent:%d:%s:%s", reservationID, date, vehicleID)
+}
+
+// Message는 사용자에게 보낼 알림 문구다.
+func Message(routeNo string, remainingStops int) string {
+	if remainingStops == 0 {
+		return fmt.Sprintf("🚌 %s번 버스가 곧 도착합니다.", routeNo)
+	}
+	return fmt.Sprintf("🚌 %s번 버스가 %d정거장 전입니다.", routeNo, remainingStops)
+}
