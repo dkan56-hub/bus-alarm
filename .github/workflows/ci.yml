@@ -1,0 +1,61 @@
+# PR 검사: 형식·정적 검사, 단위 테스트, 통합 테스트(Testcontainers), 두 실행 단위 이미지 빌드.
+# GHCR 푸시·배포는 이 파일에 넣지 않는다.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v10.0.0
+        with: { version: v2.16.0 }
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - run: go test -short -race ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      # 러너의 Docker로 PostgreSQL·Redis 컨테이너를 띄운다(Testcontainers).
+      - run: go test -race -count=1 -v ./internal/...
+
+  image:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [api, engine]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: APP=${{ matrix.app }}
+          push: false
+          tags: bus-alarm-${{ matrix.app }}:ci
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}

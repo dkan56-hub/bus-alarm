@@ -1,0 +1,12 @@
+# 실제 텔레그램 Bot API로 바꾸는 덮어쓰기 파일. 토큰은 .env의 TELEGRAM_BOT_TOKEN에서만 읽는다.
+#   docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d
+# 공공 버스 API는 그대로 가짜(fakebus)를 쓴다. 도착 정보는 PUT localhost:8081/arrivals 로 바꾼다.
+x-real-telegram: &real-telegram
+  TELEGRAM_API_URL: https://api.telegram.org
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?.env에 TELEGRAM_BOT_TOKEN(BotFather 토큰)을 넣어 주세요}
+
+services:
+  api:
+    environment: *real-telegram
+  engine:
+    environment: *real-telegram
