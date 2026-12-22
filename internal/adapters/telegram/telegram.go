@@ -1,4 +1,7 @@
-// Package telegram은 텔레그램 Bot API sendMessage 클라이언트와, 받은 메시지를 기록만 하는 가짜 서버다.
+// Package telegram은 텔레그램 Bot API 클라이언트와, 받은 메시지를 기록만 하는 가짜 서버다.
+//
+// 봇 토큰은 요청 주소(/bot<token>/…)에만 들어간다. 전송 오류는 주소를 빼고 돌려주므로
+// 로그에 토큰이 남지 않는다.
 package telegram
 
 import (
@@ -7,11 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"strconv"
-	"strings"
-	"sync"
+	"net/url"
 	"time"
 )
 
@@ -29,95 +29,115 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-func (c *Client) Send(ctx context.Context, chatID int64, text string) error {
-	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "text": text})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/bot"+c.Token+"/sendMessage", bytes.NewReader(body))
+// Update는 봇이 받는 사용자 입력 하나다(메시지 또는 인라인 버튼 누름).
+type Update struct {
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message,omitempty"`
+	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
+}
+
+type Message struct {
+	Chat struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+	Text string `json:"text"`
+}
+
+type CallbackQuery struct {
+	ID   string `json:"id"`
+	From struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
+	Data string `json:"data"`
+}
+
+// Button은 인라인 버튼이다. 누르면 Data가 CallbackQuery로 돌아온다(최대 64바이트).
+type Button struct {
+	Text string `json:"text"`
+	Data string `json:"callback_data"`
+}
+
+func (c *Client) call(ctx context.Context, method string, in, out any) error {
+	body, err := json.Marshal(in)
 	if err != nil {
 		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/bot"+c.Token+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("telegram %s: bad request", method) // 원래 오류에는 주소(토큰)가 들어 있다
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // 주소(토큰)를 뺀다
+		}
+		return fmt.Errorf("telegram %s: %w", method, err)
 	}
 	defer resp.Body.Close()
-	var out struct {
-		Description string `json:"description"`
+	var env struct {
+		Result      json.RawMessage `json:"result"`
+		Description string          `json:"description"`
 		Parameters  struct {
 			RetryAfter int `json:"retry_after"`
 		} `json:"parameters"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(resp.Body).Decode(&env)
 	switch resp.StatusCode {
 	case http.StatusOK:
+		if out != nil {
+			return json.Unmarshal(env.Result, out)
+		}
 		return nil
 	case http.StatusForbidden:
 		return ErrBlocked
 	case http.StatusTooManyRequests:
-		return &RetryAfterError{After: time.Duration(max(1, out.Parameters.RetryAfter)) * time.Second}
+		return &RetryAfterError{After: time.Duration(max(1, env.Parameters.RetryAfter)) * time.Second}
 	default:
-		return fmt.Errorf("telegram: status %d: %s", resp.StatusCode, out.Description)
+		return fmt.Errorf("telegram %s: status %d: %s", method, resp.StatusCode, env.Description)
 	}
 }
 
-// Sent는 가짜 서버가 받은 메시지 한 건이다.
-type Sent struct {
-	ChatID int64     `json:"chatId"`
-	Text   string    `json:"text"`
-	At     time.Time `json:"at"`
+// Send는 글만 보낸다(엔진 알림).
+func (c *Client) Send(ctx context.Context, chatID int64, text string) error {
+	return c.SendButtons(ctx, chatID, text, nil)
 }
 
-// Fake는 sendMessage를 받아 기록만 한다. Blocked 채팅은 403, FailNext만큼은 500을 돌려준다.
-// GET /messages 로 받은 목록을 본다.
-type Fake struct {
-	mu       sync.Mutex
-	sent     []Sent
-	Blocked  map[int64]bool
-	FailNext int
-	Delay    time.Duration // 응답 지연(종료 시 처리 중 작업을 만들 때 씀)
-	Log      bool          // 받은 메시지를 표준 로그에 남긴다(docker compose 확인용)
+// SendButtons는 인라인 버튼(줄 단위)과 함께 보낸다.
+func (c *Client) SendButtons(ctx context.Context, chatID int64, text string, rows [][]Button) error {
+	in := map[string]any{"chat_id": chatID, "text": text}
+	if len(rows) > 0 {
+		in["reply_markup"] = map[string]any{"inline_keyboard": rows}
+	}
+	return c.call(ctx, "sendMessage", in, nil)
 }
 
-func (f *Fake) Messages() []Sent {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]Sent(nil), f.sent...)
+// AnswerCallback은 버튼 누름을 받았다고 알린다(텔레그램 앱의 로딩 표시를 멈춘다).
+func (c *Client) AnswerCallback(ctx context.Context, id string) error {
+	return c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id}, nil)
 }
 
-func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/messages" {
-		_ = json.NewEncoder(w).Encode(f.Messages())
-		return
-	}
-	if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
-		http.NotFound(w, r)
-		return
-	}
-	var in struct {
-		ChatID json.Number `json:"chat_id"`
-		Text   string      `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	chat, _ := strconv.ParseInt(in.ChatID.String(), 10, 64)
-	time.Sleep(f.Delay)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	switch {
-	case f.Blocked[chat]:
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}`))
-	case f.FailNext > 0:
-		f.FailNext--
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"ok":false,"error_code":500,"description":"fake failure"}`))
-	default:
-		f.sent = append(f.sent, Sent{ChatID: chat, Text: in.Text, At: time.Now()})
-		if f.Log {
-			log.Printf("telegram fake received chat=%d text=%q", chat, in.Text)
-		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}
+var allowedUpdates = []string{"message", "callback_query"}
+
+// GetUpdates는 offset 이후 업데이트를 최대 timeout 동안 기다려 받는다(long polling).
+// HTTP 클라이언트 Timeout은 timeout보다 길어야 한다.
+func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Duration) ([]Update, error) {
+	var out []Update
+	err := c.call(ctx, "getUpdates", map[string]any{
+		"offset": offset, "timeout": int(timeout.Seconds()), "allowed_updates": allowedUpdates,
+	}, &out)
+	return out, err
+}
+
+// SetWebhook은 운영용 웹훅을 등록한다. 텔레그램이 보낼 때 secret을 헤더에 넣는다.
+func (c *Client) SetWebhook(ctx context.Context, hookURL, secret string) error {
+	return c.call(ctx, "setWebhook", map[string]any{
+		"url": hookURL, "secret_token": secret, "allowed_updates": allowedUpdates,
+	}, nil)
+}
+
+// DeleteWebhook은 웹훅을 지운다. 웹훅이 있으면 getUpdates가 409로 실패하므로 long polling 전에 부른다.
+func (c *Client) DeleteWebhook(ctx context.Context) error {
+	return c.call(ctx, "deleteWebhook", map[string]any{}, nil)
 }

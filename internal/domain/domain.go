@@ -4,6 +4,8 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -23,6 +25,7 @@ type Reservation struct {
 	ID          int64          `json:"id"`
 	ChatID      int64          `json:"chatId"`
 	StopID      string         `json:"stopId"`
+	StopName    string         `json:"stopName,omitempty"` // 읽기 전용(정류소 마스터)
 	RouteNo     string         `json:"routeNo"`
 	Weekdays    []time.Weekday `json:"weekdays"` // 0=일 … 6=토
 	Start       Clock          `json:"start"`    // 포함
@@ -58,7 +61,11 @@ func (c *Clock) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-const MaxStopsBefore = 20
+const (
+	MaxStopsBefore         = 20
+	MaxReservationsPerUser = 5 // 1인당 예약 수(삭제한 것 제외)
+	MaxAlertsPerDay        = 3 // 예약 하나가 하루에 보내는 알림 수
+)
 
 // Validate는 저장 전에 예약 규칙을 확인한다. DB CHECK와 같은 규칙이다.
 func (r Reservation) Validate() error {
@@ -124,9 +131,55 @@ func SentKey(reservationID int64, date, vehicleID string) string {
 }
 
 // Message는 사용자에게 보낼 알림 문구다.
-func Message(routeNo string, remainingStops int) string {
+func Message(routeNo, stopName string, remainingStops int) string {
 	if remainingStops == 0 {
-		return fmt.Sprintf("🚌 %s번 버스가 곧 도착합니다.", routeNo)
+		return fmt.Sprintf("🚌 %s번이 %s에 곧 도착해요.", routeNo, stopName)
 	}
-	return fmt.Sprintf("🚌 %s번 버스가 %d정거장 전입니다.", routeNo, remainingStops)
+	return fmt.Sprintf("🚌 %s번이 %s %d정거장 전이에요.", routeNo, stopName, remainingStops)
+}
+
+var (
+	Weekdays = []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday}
+	Everyday = []time.Weekday{time.Sunday, time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday}
+	dayNames = []rune("일월화수목금토")
+)
+
+// ParseWeekdays는 "월수금", "월,수,금", "토 일" 같은 입력을 요일 목록(일~토 순)으로 바꾼다.
+func ParseWeekdays(s string) ([]time.Weekday, error) {
+	var set [7]bool
+	for _, r := range s {
+		if strings.ContainsRune(" ,·/", r) {
+			continue
+		}
+		i := slices.Index(dayNames, r)
+		if i < 0 {
+			return nil, fmt.Errorf("요일은 일월화수목금토 중에서 골라 주세요: %q", string(r))
+		}
+		set[i] = true
+	}
+	var out []time.Weekday
+	for i, on := range set {
+		if on {
+			out = append(out, time.Weekday(i))
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("요일을 하나 이상 보내 주세요")
+	}
+	return out, nil
+}
+
+// WeekdaysLabel은 "평일", "매일", "월·수·금" 같은 표시용 문구다.
+func WeekdaysLabel(days []time.Weekday) string {
+	switch {
+	case slices.Equal(days, Weekdays):
+		return "평일"
+	case slices.Equal(days, Everyday):
+		return "매일"
+	}
+	names := make([]string, len(days))
+	for i, d := range days {
+		names[i] = string(dayNames[d])
+	}
+	return strings.Join(names, "·")
 }

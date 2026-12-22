@@ -155,7 +155,7 @@ func TestCycleEndToEnd(t *testing.T) {
 	for _, m := range msgs {
 		chats[m.ChatID] = m.Text
 	}
-	if chats[1001] != "🚌 146번 버스가 2정거장 전입니다." || chats[1003] == "" {
+	if chats[1001] != "🚌 146번이 강남역 2정거장 전이에요." || chats[1003] == "" {
 		t.Fatalf("unexpected messages: %+v", msgs)
 	}
 	// 정류소 2곳 → 공공 API 2번(예약 3건이어도). 같은 분에는 스케줄러가 엔진 2대 중 한 번만 돈다.
@@ -338,5 +338,33 @@ func TestMetricsEndpoint(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("metrics missing %q:\n%s", want, rec.Body.String())
 		}
+	}
+}
+
+// 예약 하나는 하루 3번까지만 알린다. /pause 한 사용자는 그날 스케줄에서 빠진다.
+func TestDailyCapAndPause(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.reserve(t, 7001, "ST100", "146", 5)
+	f.reserve(t, 7002, "ST100", "146", 5)
+	if err := f.store.PauseOn(ctx, 7002, domain.ServiceDate(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	var many []domain.Arrival
+	for i := range 5 {
+		many = append(many, domain.Arrival{RouteNo: "146", VehicleID: fmt.Sprint("V", i), RemainingStops: i})
+	}
+	f.bus.Set("ST100", many)
+	e, _ := f.start(t, "engine-1", nil)
+	waitFor(t, "3 sends", func() bool { return len(f.tg.Messages()) >= 3 })
+	waitFor(t, "cap metric", func() bool { return e.Metrics.DailyCapped.Load() >= 1 })
+	time.Sleep(300 * time.Millisecond)
+	for _, m := range f.tg.Messages() {
+		if m.ChatID != 7001 {
+			t.Fatalf("paused chat got a message: %+v", m)
+		}
+	}
+	if got := len(f.tg.Messages()); got != 3 {
+		t.Fatalf("messages = %d, want 3 (daily cap)", got)
 	}
 }

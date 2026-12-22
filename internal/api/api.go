@@ -69,6 +69,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.Store.CreateReservation(r.Context(), in)
+	if errors.Is(err, postgres.ErrLimit) {
+		writeErr(w, http.StatusConflict, "예약은 1인당 5개까지입니다")
+		return
+	}
 	if errors.Is(err, postgres.ErrUnknownStopRoute) {
 		writeErr(w, http.StatusBadRequest, "정류소에 없는 노선입니다")
 		return

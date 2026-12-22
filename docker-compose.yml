@@ -1,5 +1,6 @@
-# 로컬 실행: cp .env.example .env && docker compose up --build
-# 엔진 2대(engine 서비스 replicas)가 가짜 버스 API·가짜 텔레그램과 함께 돈다.
+# 로컬 실행(가짜 텔레그램): cp .env.example .env && docker compose up --build -d
+# 실제 텔레그램: docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d (README 참고)
+# 엔진 2대(engine 서비스 replicas)가 가짜 버스 API와 함께 돈다.
 x-app: &app
   build: { context: ., args: { APP: engine } }
   restart: unless-stopped
@@ -10,8 +11,8 @@ x-app: &app
     DATABASE_URL: postgres://busalarm:${POSTGRES_PASSWORD}@postgres:5432/busalarm?sslmode=disable
     REDIS_ADDR: redis:6379
     INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
-    TELEGRAM_API_URL: ${TELEGRAM_API_URL}
-    TELEGRAM_TOKEN: ${TELEGRAM_TOKEN}
+    TELEGRAM_API_URL: http://faketelegram:8080
+    TELEGRAM_BOT_TOKEN: fake-token
     BUS_API_URL: ${BUS_API_URL}
     BUS_API_DAILY_LIMIT: ${BUS_API_DAILY_LIMIT}
 
@@ -43,6 +44,9 @@ services:
   api:
     <<: *app
     build: { context: ., args: { APP: api } }
+    environment:
+      <<: *app-env
+      TELEGRAM_UPDATES: polling   # 봇 업데이트를 long polling으로 받는다(공개 URL 불필요). api는 1대만.
     ports: ["8080:8080"]
 
   engine:

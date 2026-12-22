@@ -32,7 +32,7 @@ func (e *Engine) ScheduleOnce(ctx context.Context, now time.Time) (int, error) {
 	if err != nil || !ok {
 		return 0, err
 	}
-	all, err := e.Store.ActiveReservations(ctx)
+	all, err := e.Store.ActiveReservations(ctx, domain.ServiceDate(now))
 	if err != nil {
 		return 0, err
 	}

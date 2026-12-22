@@ -16,6 +16,9 @@ import (
 type Client = goredis.Client
 type Message = goredis.XMessage
 
+// Nil은 키가 없을 때의 오류다.
+var Nil = goredis.Nil
+
 const callTimeout = 3 * time.Second
 
 func Connect(addr string, poolSize int) *Client {
@@ -145,23 +148,33 @@ func TryLock(ctx context.Context, rdb *Client, key, owner string, ttl time.Durat
 	return rdb.SetNX(ctx, key, owner, ttl).Result()
 }
 
-// enqueueOnce: 멱등 키를 처음 잡았을 때만 발송 큐에 넣는다. 두 단계를 한 번에 해야
-// "키는 잡았는데 큐에 못 넣어 알림이 사라지는" 경우가 없다.
+// enqueueOnce: 하루 상한(KEYS[3] < ARGV[3]) 안이고 멱등 키(KEYS[1])를 처음 잡았을 때만 발송 큐(KEYS[2])에 넣는다.
+// 한 번에 해야 "키는 잡았는데 큐에 못 넣어 알림이 사라지는" 경우가 없다.
+// 돌려주는 값: 1 넣음, 0 이미 보냄, 2 하루 상한.
 var enqueueOnce = goredis.NewScript(`
+if tonumber(redis.call('GET', KEYS[3]) or '0') >= tonumber(ARGV[3]) then return 2 end
 if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
-  redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[2], '*', unpack(ARGV, 3))
+  redis.call('INCR', KEYS[3])
+  redis.call('EXPIRE', KEYS[3], ARGV[1])
+  redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[2], '*', unpack(ARGV, 4))
   return 1
 end
 return 0`)
 
-// EnqueueOnce는 key가 없을 때만 stream에 values를 넣고 true를 돌려준다.
-func EnqueueOnce(ctx context.Context, rdb *Client, key string, ttl time.Duration, stream string, maxLen int64, values map[string]string) (bool, error) {
-	args := []any{int(ttl.Seconds()), maxLen}
+// Enqueue 결과.
+const (
+	Enqueued    = 1
+	AlreadySent = 0
+	DailyCapped = 2
+)
+
+// EnqueueOnce는 key가 없고 capKey 카운터가 dailyCap 미만일 때만 stream에 values를 넣는다.
+func EnqueueOnce(ctx context.Context, rdb *Client, key, capKey string, dailyCap int, ttl time.Duration, stream string, maxLen int64, values map[string]string) (int, error) {
+	args := []any{int(ttl.Seconds()), maxLen, dailyCap}
 	for k, v := range values {
 		args = append(args, k, v)
 	}
-	n, err := enqueueOnce.Run(ctx, rdb, []string{key, stream}, args...).Int()
-	return n == 1, err
+	return enqueueOnce.Run(ctx, rdb, []string{key, stream, capKey}, args...).Int()
 }
 
 // TakeQuota는 key(하루 단위)의 사용량을 1 늘리고, limit 안이면 true다.

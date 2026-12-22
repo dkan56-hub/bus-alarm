@@ -130,3 +130,33 @@ func TestClockJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWeekdays(t *testing.T) {
+	got, err := ParseWeekdays("금, 월 수 월")
+	if err != nil || WeekdaysLabel(got) != "월·수·금" {
+		t.Fatalf("ParseWeekdays = %v %v", got, err)
+	}
+	if got, _ := ParseWeekdays("월화수목금"); WeekdaysLabel(got) != "평일" {
+		t.Fatalf("weekdays label = %s", WeekdaysLabel(got))
+	}
+	if got, _ := ParseWeekdays("일월화수목금토"); WeekdaysLabel(got) != "매일" {
+		t.Fatalf("everyday label = %s", WeekdaysLabel(got))
+	}
+	for _, bad := range []string{"", " , ", "월요일", "mon"} {
+		if _, err := ParseWeekdays(bad); err == nil {
+			t.Errorf("ParseWeekdays(%q): expected error", bad)
+		}
+	}
+}
+
+func TestParseClockShortHour(t *testing.T) {
+	if c, err := ParseClock("7:05"); err != nil || c != 7*60+5 {
+		t.Fatalf("ParseClock(7:05) = %v %v", c, err)
+	}
+}
+
+func TestMessage(t *testing.T) {
+	if got := Message("146", "강남역", 3); got != "🚌 146번이 강남역 3정거장 전이에요." {
+		t.Fatal(got)
+	}
+}

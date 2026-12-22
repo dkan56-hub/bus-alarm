@@ -1,4 +1,11 @@
-// 알림 API 실행 단위: 헬스 체크와 예약 내부 API.
+// 알림 API 실행 단위: 헬스 체크, 예약 내부 API, 텔레그램 봇 대화.
+//
+// TELEGRAM_UPDATES로 봇 업데이트 수신 방식을 고른다:
+//
+//	polling  long polling(getUpdates). 로컬·개발용, 공개 URL 불필요. API는 1대만.
+//	webhook  운영용. POST /telegram/webhook 으로 받는다. TELEGRAM_WEBHOOK_SECRET 필요,
+//	         TELEGRAM_WEBHOOK_URL이 있으면 시작할 때 setWebhook을 부른다.
+//	off      봇 없음(기본).
 package main
 
 import (
@@ -14,9 +21,13 @@ import (
 
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/postgres"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
+	"github.com/dkan56-hub/bus-alarm/internal/adapters/telegram"
 	"github.com/dkan56-hub/bus-alarm/internal/api"
+	"github.com/dkan56-hub/bus-alarm/internal/bot"
 	"github.com/dkan56-hub/bus-alarm/internal/config"
 )
+
+const pollWait = 25 * time.Second
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -29,11 +40,34 @@ func main() {
 	rdb := redis.Connect(config.Str("REDIS_ADDR", "localhost:6379"), 10)
 	defer rdb.Close()
 
-	srv := &http.Server{
-		Addr:              config.Str("API_ADDR", ":8080"),
-		Handler:           (&api.Server{Store: store, RDB: rdb, Token: config.Must("INTERNAL_API_TOKEN")}).Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
+	mux := http.NewServeMux()
+	mux.Handle("/", (&api.Server{Store: store, RDB: rdb, Token: config.Must("INTERNAL_API_TOKEN")}).Handler())
+
+	switch mode := config.Str("TELEGRAM_UPDATES", "off"); mode {
+	case "off":
+	case "polling", "webhook":
+		b := &bot.Bot{Store: store, RDB: rdb, TG: &telegram.Client{
+			BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"),
+			Token:   config.Must("TELEGRAM_BOT_TOKEN"),
+			HTTP:    &http.Client{Timeout: pollWait + 15*time.Second}, // long polling 대기보다 길게
+		}}
+		if mode == "polling" {
+			go b.Poll(ctx, pollWait)
+			break
+		}
+		secret := config.Must("TELEGRAM_WEBHOOK_SECRET")
+		mux.Handle("POST /telegram/webhook", b.Webhook(secret))
+		if u := config.Str("TELEGRAM_WEBHOOK_URL", ""); u != "" {
+			if err := b.TG.SetWebhook(ctx, u, secret); err != nil {
+				log.Fatalf("setWebhook: %v", err)
+			}
+			slog.Info("bot: webhook registered")
+		}
+	default:
+		log.Fatalf("TELEGRAM_UPDATES는 polling|webhook|off: %q", mode)
 	}
+
+	srv := &http.Server{Addr: config.Str("API_ADDR", ":8080"), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -18,6 +18,7 @@ CREATE TABLE stop_routes (
 CREATE TABLE users (
     id         bigserial PRIMARY KEY,
     chat_id    bigint NOT NULL UNIQUE,  -- 텔레그램 chat_id
+    pause_date date,                    -- /pause: 이 날짜(서울)에는 알리지 않는다
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -32,14 +33,16 @@ CREATE TABLE reservations (
     stops_before smallint NOT NULL,            -- N정거장 이내면 알림
     timezone     text NOT NULL DEFAULT 'Asia/Seoul',
     active       boolean NOT NULL DEFAULT true,
-    paused_reason text,                        -- 예: 'blocked'(텔레그램 403)
+    paused_reason text,                        -- 'user'(/off), 'blocked'(텔레그램 403)
+    deleted_at   timestamptz,                  -- /delete. 발송 기록을 남기려고 행은 지우지 않는다
     created_at   timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (stop_id, route_no) REFERENCES stop_routes(stop_id, route_no),
     CHECK (start_time < end_time),             -- MVP: 자정을 넘는 시간대는 받지 않는다
     CHECK (stops_before BETWEEN 1 AND 20),
     CHECK (cardinality(weekdays) > 0 AND weekdays <@ ARRAY[0,1,2,3,4,5,6]::smallint[])
 );
-CREATE INDEX reservations_active ON reservations (active) WHERE active;
+CREATE INDEX reservations_active ON reservations (active) WHERE active AND deleted_at IS NULL;
+CREATE INDEX reservations_user ON reservations (user_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE deliveries (
     id             bigserial PRIMARY KEY,

@@ -43,7 +43,7 @@ func main() {
 	httpc := &http.Client{Timeout: 10 * time.Second}
 	e := engine.New(cfg, rdb, store,
 		&busapi.Client{BaseURL: config.Must("BUS_API_URL"), HTTP: httpc},
-		&telegram.Client{BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"), Token: config.Must("TELEGRAM_TOKEN"), HTTP: httpc})
+		&telegram.Client{BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"), Token: config.Must("TELEGRAM_BOT_TOKEN"), HTTP: httpc})
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", e.MetricsHandler())

@@ -13,6 +13,7 @@ import (
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/postgres"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/telegram"
+	"github.com/dkan56-hub/bus-alarm/internal/domain"
 )
 
 // Redis 키·스트림 이름.
@@ -37,6 +38,7 @@ type Config struct {
 	SendAttempts int           // 발송 시도 횟수(넘으면 DLQ)
 	RetryBase    time.Duration // 재시도 간격 시작값(시도마다 2배)
 	ClaimIdle    time.Duration // ACK 안 된 작업을 다른 워커가 가져가기까지
+	MaxPerDay    int           // 예약 하나의 하루 알림 상한
 }
 
 func DefaultConfig() Config {
@@ -44,7 +46,7 @@ func DefaultConfig() Config {
 		Consumer: "engine", Tick: time.Minute, PollWorkers: 16, SendWorkers: 32,
 		CacheTTL: 30 * time.Second, DailyLimit: 1000,
 		SendPerSec: 30, PerChat: time.Second, SendAttempts: 4, RetryBase: 500 * time.Millisecond,
-		ClaimIdle: time.Minute,
+		ClaimIdle: time.Minute, MaxPerDay: domain.MaxAlertsPerDay,
 	}
 }
 
