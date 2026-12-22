@@ -41,6 +41,8 @@ type Config struct {
 	RetryBase    time.Duration // 재시도 간격 시작값(시도마다 2배)
 	ClaimIdle    time.Duration // ACK 안 된 작업을 다른 워커가 가져가기까지
 	MaxPerDay    int           // 예약 하나의 하루 알림 상한
+	// SyncDailyCalls는 정류소 동기화의 하루 호출 예산이다(노선정보조회 개발계정 한도 1,000에서 여유를 뺀 값).
+	SyncDailyCalls int
 }
 
 func DefaultConfig() Config {
@@ -48,21 +50,28 @@ func DefaultConfig() Config {
 		Consumer: "engine", Tick: time.Minute, PollWorkers: 16, SendWorkers: 32,
 		CacheTTL: 30 * time.Second, DailyLimit: 1000,
 		SendPerSec: 30, PerChat: time.Second, SendAttempts: 4, RetryBase: 500 * time.Millisecond,
-		ClaimIdle: time.Minute, MaxPerDay: domain.MaxAlertsPerDay,
+		ClaimIdle: time.Minute, MaxPerDay: domain.MaxAlertsPerDay, SyncDailyCalls: 900,
 	}
 }
 
+// Bus는 정류소 하나의 도착 예정 버스를 주는 공공 API다(busapi.Client 가짜, busapi.Seoul 실제).
+type Bus interface {
+	Arrivals(ctx context.Context, stopID string) ([]domain.Arrival, error)
+}
+
 type Engine struct {
-	Cfg     Config
-	RDB     *redis.Client
-	Store   *postgres.Store
-	Bus     *busapi.Client
+	Cfg   Config
+	RDB   *redis.Client
+	Store *postgres.Store
+	Bus   Bus
+	// Stops는 정류소 마스터 원본이다. nil이면 동기화하지 않는다(fake 모드: 시드 사용).
+	Stops   *busapi.Seoul
 	TG      *telegram.Client
 	Metrics *Metrics
 	limiter *redis.RateLimiter
 }
 
-func New(cfg Config, rdb *redis.Client, store *postgres.Store, bus *busapi.Client, tg *telegram.Client) *Engine {
+func New(cfg Config, rdb *redis.Client, store *postgres.Store, bus Bus, tg *telegram.Client) *Engine {
 	return &Engine{
 		Cfg: cfg, RDB: rdb, Store: store, Bus: bus, TG: tg, Metrics: &Metrics{},
 		limiter: &redis.RateLimiter{RDB: rdb, PerSecond: cfg.SendPerSec, PerChat: cfg.PerChat},
@@ -92,6 +101,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	go func() { sendDone <- send.Run(sendCtx) }()
 
 	go e.heartbeat(ctx, HeartbeatEvery)
+	go e.stopSyncLoop(ctx) // 멱등 upsert라 종료 시 기다리지 않는다
 	schedDone := make(chan struct{})
 	go func() { defer close(schedDone); e.scheduleLoop(ctx) }()
 	pollErr := poll.Run(ctx) // ctx 취소 후 남은 조회까지 끝내고 돌아온다

@@ -171,12 +171,15 @@ func (s *Store) PauseOn(ctx context.Context, chatID int64, date string) error {
 	return err
 }
 
-type Stop struct{ ID, Name string }
+// Stop은 정류소 하나다. Next는 다음 정류소 이름(진행 방향 구분, 시드는 빈 값).
+type Stop struct{ ID, Name, Next string }
 
 // SearchStops는 이름에 q가 들어간 정류소를 최대 limit개 찾는다.
 func (s *Store) SearchStops(ctx context.Context, q string, limit int) ([]Stop, error) {
 	q = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q)
-	rows, err := s.Pool.Query(ctx, `SELECT id, name FROM stops WHERE name ILIKE '%' || $1 || '%' ORDER BY length(name), name LIMIT $2`, q, limit)
+	rows, err := s.Pool.Query(ctx, `
+SELECT id, name, coalesce(next_stop, '') FROM stops WHERE name ILIKE '%' || $1 || '%'
+ORDER BY length(name), name, id LIMIT $2`, q, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -186,11 +189,43 @@ func (s *Store) SearchStops(ctx context.Context, q string, limit int) ([]Stop, e
 // Stop은 정류소 하나다. 없으면 ErrNotFound.
 func (s *Store) Stop(ctx context.Context, id string) (Stop, error) {
 	var st Stop
-	err := s.Pool.QueryRow(ctx, `SELECT id, name FROM stops WHERE id = $1`, id).Scan(&st.ID, &st.Name)
+	err := s.Pool.QueryRow(ctx, `SELECT id, name, coalesce(next_stop, '') FROM stops WHERE id = $1`, id).Scan(&st.ID, &st.Name, &st.Next)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return st, ErrNotFound
 	}
 	return st, err
+}
+
+// StopRow는 동기화로 받은 정류소 하나다.
+type StopRow struct{ ID, Name, Next string }
+
+// UpsertRouteStops는 노선 하나와 그 노선이 지나는 정류소들을 한 트랜잭션으로 넣거나 고치고, 노선 동기화 시각을 남긴다.
+func (s *Store) UpsertRouteStops(ctx context.Context, busRouteID, routeNo string, stops []StopRow) error {
+	b := &pgx.Batch{}
+	b.Queue(`INSERT INTO route_sync (bus_route_id, synced_at) VALUES ($1, now())
+ON CONFLICT (bus_route_id) DO UPDATE SET synced_at = now()`, busRouteID)
+	b.Queue(`INSERT INTO routes (route_no, name) VALUES ($1, $1 || '번') ON CONFLICT DO NOTHING`, routeNo)
+	for _, st := range stops {
+		b.Queue(`
+INSERT INTO stops (id, name, next_stop, synced_at) VALUES ($1, $2, nullif($3, ''), now())
+ON CONFLICT (id) DO UPDATE SET name = excluded.name, next_stop = coalesce(excluded.next_stop, stops.next_stop), synced_at = now()`,
+			st.ID, st.Name, st.Next)
+		b.Queue(`INSERT INTO stop_routes (stop_id, route_no) VALUES ($1, $2) ON CONFLICT DO NOTHING`, st.ID, routeNo)
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return tx.SendBatch(ctx, b).Close() })
+}
+
+// RouteSyncedAt은 노선 ID별 마지막 동기화 시각이다(한 번도 안 한 노선은 없음).
+func (s *Store) RouteSyncedAt(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT bus_route_id, synced_at FROM route_sync`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	var id string
+	var at time.Time
+	_, err = pgx.ForEachRow(rows, []any{&id, &at}, func() error { out[id] = at; return nil })
+	return out, err
 }
 
 // RoutesAt은 정류소를 지나는 버스 번호들이다.

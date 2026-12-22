@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 공식 문서(http://api.bus.go.kr/contents/sub02/getStaionByRoute.html) 필드로 만든 픽스처. 실제 응답 아님(노선정보조회 키 승인 전).
+     정류소 번호·이름은 실제 getStationByName 응답(강남역 23813, 강남역10번출구 22173)에서 가져왔다. 일부러 seq 순서를 섞고 번호 없는 정류소(arsId 0)를 넣었다. -->
+<ServiceResult><comMsgHeader/><msgHeader><headerCd>0</headerCd><headerMsg>정상적으로 처리되었습니다.</headerMsg><itemCount>0</itemCount></msgHeader><msgBody><itemList><seq>3</seq><station>121000097</station><stationNm>강남역10번출구</stationNm><stationNo>22173</stationNo><arsId>22173</arsId><direction>강남역</direction></itemList><itemList><seq>1</seq><station>122000606</station><stationNm>강남역</stationNm><stationNo>23813</stationNo><arsId>23813</arsId><direction>강남역</direction></itemList><itemList><seq>2</seq><station>277103680</station><stationNm>강남역.지오다노(미정차)</stationNm><stationNo>0</stationNo><arsId>0</arsId><direction>강남역</direction></itemList></msgBody></ServiceResult>

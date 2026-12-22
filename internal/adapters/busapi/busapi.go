@@ -1,5 +1,5 @@
-// Package busapi는 공공 버스 도착 정보 API 클라이언트와, 개발·테스트용 가짜 서버다.
-// ponytail: 실제 공공 API(data.go.kr)의 요청·응답 형식은 키 발급 후 이 파일에서 맞춘다.
+// Package busapi는 버스 도착 정보 API 클라이언트다. BUS_API_MODE=fake면 이 파일의 가짜 서버·클라이언트,
+// seoul이면 seoul.go(서울 버스정보 Open API)를 쓴다.
 package busapi
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/dkan56-hub/bus-alarm/internal/domain"
 )
 
+// Client는 가짜 서버(Fake)용 클라이언트다.
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client

@@ -15,6 +15,7 @@ import (
 // 큐 길이는 Redis에서 읽으므로 엔진이 여러 대여도 같은 값이다.
 type Metrics struct {
 	BusCalls, BusSkipped, BusErrors, CacheHits atomic.Int64
+	BusAuthErrors, BusQuotaErrors              atomic.Int64
 	Sent, DeadLettered, Blocked, DailyCapped   atomic.Int64
 	delaySumMs, delayCount                     atomic.Int64
 }
@@ -74,7 +75,9 @@ func (e *Engine) MetricsHandler() http.Handler {
 		}
 		counter("busalarm_busapi_calls_total", "Public bus API calls.", m.BusCalls.Load())
 		counter("busalarm_busapi_skipped_total", "Polls skipped because the daily API limit was reached.", m.BusSkipped.Load())
-		counter("busalarm_busapi_errors_total", "Failed public bus API calls.", m.BusErrors.Load())
+		fmt.Fprintf(w, "# HELP busalarm_busapi_errors_total Failed public bus API calls.\n# TYPE busalarm_busapi_errors_total counter\n")
+		fmt.Fprintf(w, "busalarm_busapi_errors_total{kind=\"auth\"} %d\nbusalarm_busapi_errors_total{kind=\"quota\"} %d\nbusalarm_busapi_errors_total{kind=\"other\"} %d\n",
+			m.BusAuthErrors.Load(), m.BusQuotaErrors.Load(), m.BusErrors.Load())
 		counter("busalarm_busapi_cache_hits_total", "Polls served from the arrivals cache.", m.CacheHits.Load())
 		counter("busalarm_sent_total", "Notifications delivered to Telegram.", m.Sent.Load())
 		counter("busalarm_dead_lettered_total", "Notifications moved to the DLQ.", m.DeadLettered.Load())

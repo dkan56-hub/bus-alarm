@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 공식 문서(http://api.bus.go.kr/contents/sub02/getBusRouteList.html) 필드로 만든 픽스처. 실제 응답 아님(노선정보조회 키 승인 전). -->
+<ServiceResult><comMsgHeader/><msgHeader><headerCd>0</headerCd><headerMsg>정상적으로 처리되었습니다.</headerMsg><itemCount>0</itemCount></msgHeader><msgBody><itemList><busRouteAbrv>146</busRouteAbrv><busRouteId>100100022</busRouteId><busRouteNm>146</busRouteNm><routeType>3</routeType><stStationNm>상계주공7단지</stStationNm><edStationNm>강남역</edStationNm></itemList><itemList><busRouteAbrv>640</busRouteAbrv><busRouteId>100100097</busRouteId><busRouteNm>640</busRouteNm><routeType>3</routeType></itemList></msgBody></ServiceResult>

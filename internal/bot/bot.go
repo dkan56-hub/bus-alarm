@@ -181,10 +181,18 @@ func (b *Bot) askStopCandidates(ctx context.Context, chat int64, c *conv, q stri
 	}
 	rows := make([][]telegram.Button, len(stops))
 	for i, s := range stops {
-		rows[i] = []telegram.Button{{Text: s.Name, Data: "stop:" + s.ID}}
+		rows[i] = []telegram.Button{{Text: stopLabel(s), Data: "stop:" + s.ID}}
 	}
 	c.Step = stepPickStop
 	return b.saveAndSay(ctx, chat, c, "정류소를 골라 주세요. 없으면 다른 이름을 보내 주세요.", rows...)
+}
+
+// stopLabel은 같은 이름의 정류소(길 양쪽 등)를 구분하도록 다음 정류소와 번호를 붙인다.
+func stopLabel(s postgres.Stop) string {
+	if s.Next == "" {
+		return s.Name
+	}
+	return fmt.Sprintf("%s → %s 방면 (%s)", s.Name, s.Next, s.ID)
 }
 
 func (b *Bot) onButton(ctx context.Context, chat int64, data string) error {
