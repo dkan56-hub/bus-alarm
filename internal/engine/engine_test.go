@@ -462,3 +462,31 @@ func TestSyncStops(t *testing.T) {
 	// 동기화한 정류소로 예약할 수 있다.
 	f.reserve(t, 9001, "23813", "640", 3)
 }
+
+// 하루 호출 예산이 노선 수보다 작으면 안 한 노선 → 오래된 노선 순으로 나눠서 돈다.
+func TestSyncStopsBudgetRotates(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.store.Pool.Exec(ctx, `TRUNCATE route_sync`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	cfg := f.cfg
+	cfg.SyncDailyCalls = busapi.RouteListCalls + 1 // 노선 목록 + 노선 1개
+	e := New(cfg, f.rdb, f.store, f.busC, f.tgC)
+	e.Stops = seoulServer(t, "0", &calls)
+	var order []string
+	for range 3 {
+		if err := e.SyncStops(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		if err := f.store.Pool.QueryRow(ctx, `SELECT bus_route_id FROM route_sync ORDER BY synced_at DESC LIMIT 1`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, id)
+	}
+	if !slices.Equal(order, []string{"100100022", "100100097", "100100022"}) {
+		t.Fatalf("sync order = %v", order)
+	}
+}

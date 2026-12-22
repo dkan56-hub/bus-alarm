@@ -41,6 +41,8 @@ type Config struct {
 	RetryBase    time.Duration // 재시도 간격 시작값(시도마다 2배)
 	ClaimIdle    time.Duration // ACK 안 된 작업을 다른 워커가 가져가기까지
 	MaxPerDay    int           // 예약 하나의 하루 알림 상한
+	// SyncDailyCalls는 정류소 동기화의 하루 호출 예산이다(노선정보조회 개발계정 한도 1,000에서 여유를 뺀 값).
+	SyncDailyCalls int
 }
 
 func DefaultConfig() Config {
@@ -48,7 +50,7 @@ func DefaultConfig() Config {
 		Consumer: "engine", Tick: time.Minute, PollWorkers: 16, SendWorkers: 32,
 		CacheTTL: 30 * time.Second, DailyLimit: 1000,
 		SendPerSec: 30, PerChat: time.Second, SendAttempts: 4, RetryBase: 500 * time.Millisecond,
-		ClaimIdle: time.Minute, MaxPerDay: domain.MaxAlertsPerDay,
+		ClaimIdle: time.Minute, MaxPerDay: domain.MaxAlertsPerDay, SyncDailyCalls: 900,
 	}
 }
 

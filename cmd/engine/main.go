@@ -32,6 +32,7 @@ func main() {
 	cfg.SendWorkers = config.Int("SEND_WORKERS", cfg.SendWorkers)
 	cfg.DailyLimit = int64(config.Int("BUS_API_DAILY_LIMIT", int(cfg.DailyLimit)))
 	cfg.CacheTTL = config.Dur("BUS_API_CACHE_TTL", cfg.CacheTTL)
+	cfg.SyncDailyCalls = config.Int("BUS_SYNC_DAILY_CALLS", cfg.SyncDailyCalls)
 
 	store, err := postgres.Open(ctx, config.Must("DATABASE_URL"))
 	if err != nil {

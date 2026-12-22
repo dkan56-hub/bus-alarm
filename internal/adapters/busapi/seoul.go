@@ -173,9 +173,12 @@ type Route struct{ ID, Name string }
 // RouteStop은 노선이 지나는 정류소 하나(순서대로)다.
 type RouteStop struct{ ArsID, Name string }
 
-// Routes는 서울 버스 노선 목록이다.
-// ponytail: getBusRouteList는 검색어(strSrch)가 필수라 숫자 0~9로 10번 찾아 합친다(노선 번호에 숫자가 들어간다는 가정).
-// 부분 일치 여부는 문서에 없다. 실제 키로 노선 수를 확인하고(seoul_live_test), 빠지는 노선이 있으면 검색어를 늘린다.
+// Routes는 서울 버스 노선 목록이다. getBusRouteList는 검색어(strSrch)가 필수라 숫자 0~9로 10번 찾아 합친다.
+// 검색은 부분 일치다(2026-12-22 실제 호출: "1"에 N6701·강남10 등이 나옴, 합치면 1,355개 = 서울 노선 + 경기·인천 노선).
+// ponytail: 숫자가 없는 노선 이름은 빠진다(실제 목록에서는 보지 못함).
+// RouteListCalls는 Routes 한 번의 호출 수다.
+const RouteListCalls = 10
+
 func (s *Seoul) Routes(ctx context.Context) ([]Route, error) {
 	seen := map[string]bool{}
 	var out []Route
@@ -194,7 +197,7 @@ func (s *Seoul) Routes(ctx context.Context) ([]Route, error) {
 	return out, nil
 }
 
-// RouteStops는 노선이 지나는 정류소를 순번대로 돌려준다. 정류소 번호가 없는 곳(가상 정류소 등)은 뺀다.
+// RouteStops는 노선 하나(호출 1회)가 지나는 정류소를 순번대로 돌려준다. 정류소 번호가 없는 곳(가상 정류소 등)은 뺀다.
 func (s *Seoul) RouteStops(ctx context.Context, routeID string) ([]RouteStop, error) {
 	items, err := s.call(ctx, "/busRouteInfo/getStaionByRoute", url.Values{"busRouteId": {routeID}})
 	if err != nil {

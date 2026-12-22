@@ -199,9 +199,11 @@ func (s *Store) Stop(ctx context.Context, id string) (Stop, error) {
 // StopRow는 동기화로 받은 정류소 하나다.
 type StopRow struct{ ID, Name, Next string }
 
-// UpsertRouteStops는 노선 하나와 그 노선이 지나는 정류소들을 한 트랜잭션으로 넣거나 고친다.
-func (s *Store) UpsertRouteStops(ctx context.Context, routeNo string, stops []StopRow) error {
+// UpsertRouteStops는 노선 하나와 그 노선이 지나는 정류소들을 한 트랜잭션으로 넣거나 고치고, 노선 동기화 시각을 남긴다.
+func (s *Store) UpsertRouteStops(ctx context.Context, busRouteID, routeNo string, stops []StopRow) error {
 	b := &pgx.Batch{}
+	b.Queue(`INSERT INTO route_sync (bus_route_id, synced_at) VALUES ($1, now())
+ON CONFLICT (bus_route_id) DO UPDATE SET synced_at = now()`, busRouteID)
 	b.Queue(`INSERT INTO routes (route_no, name) VALUES ($1, $1 || '번') ON CONFLICT DO NOTHING`, routeNo)
 	for _, st := range stops {
 		b.Queue(`
@@ -211,6 +213,19 @@ ON CONFLICT (id) DO UPDATE SET name = excluded.name, next_stop = coalesce(exclud
 		b.Queue(`INSERT INTO stop_routes (stop_id, route_no) VALUES ($1, $2) ON CONFLICT DO NOTHING`, st.ID, routeNo)
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error { return tx.SendBatch(ctx, b).Close() })
+}
+
+// RouteSyncedAt은 노선 ID별 마지막 동기화 시각이다(한 번도 안 한 노선은 없음).
+func (s *Store) RouteSyncedAt(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT bus_route_id, synced_at FROM route_sync`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	var id string
+	var at time.Time
+	_, err = pgx.ForEachRow(rows, []any{&id, &at}, func() error { out[id] = at; return nil })
+	return out, err
 }
 
 // RoutesAt은 정류소를 지나는 버스 번호들이다.
