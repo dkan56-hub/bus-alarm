@@ -52,17 +52,24 @@ func DefaultConfig() Config {
 	}
 }
 
+// Bus는 정류소 하나의 도착 예정 버스를 주는 공공 API다(busapi.Client 가짜, busapi.Seoul 실제).
+type Bus interface {
+	Arrivals(ctx context.Context, stopID string) ([]domain.Arrival, error)
+}
+
 type Engine struct {
-	Cfg     Config
-	RDB     *redis.Client
-	Store   *postgres.Store
-	Bus     *busapi.Client
+	Cfg   Config
+	RDB   *redis.Client
+	Store *postgres.Store
+	Bus   Bus
+	// Stops는 정류소 마스터 원본이다. nil이면 동기화하지 않는다(fake 모드: 시드 사용).
+	Stops   *busapi.Seoul
 	TG      *telegram.Client
 	Metrics *Metrics
 	limiter *redis.RateLimiter
 }
 
-func New(cfg Config, rdb *redis.Client, store *postgres.Store, bus *busapi.Client, tg *telegram.Client) *Engine {
+func New(cfg Config, rdb *redis.Client, store *postgres.Store, bus Bus, tg *telegram.Client) *Engine {
 	return &Engine{
 		Cfg: cfg, RDB: rdb, Store: store, Bus: bus, TG: tg, Metrics: &Metrics{},
 		limiter: &redis.RateLimiter{RDB: rdb, PerSecond: cfg.SendPerSec, PerChat: cfg.PerChat},
@@ -92,6 +99,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	go func() { sendDone <- send.Run(sendCtx) }()
 
 	go e.heartbeat(ctx, HeartbeatEvery)
+	go e.stopSyncLoop(ctx) // 멱등 upsert라 종료 시 기다리지 않는다
 	schedDone := make(chan struct{})
 	go func() { defer close(schedDone); e.scheduleLoop(ctx) }()
 	pollErr := poll.Run(ctx) // ctx 취소 후 남은 조회까지 끝내고 돌아온다

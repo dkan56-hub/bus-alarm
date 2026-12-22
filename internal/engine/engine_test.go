@@ -3,9 +3,13 @@ package engine
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,4 +379,86 @@ func TestDailyCapAndPause(t *testing.T) {
 	if got := len(f.tg.Messages()); got != 3 {
 		t.Fatalf("messages = %d, want 3 (daily cap)", got)
 	}
+}
+
+// seoulServer는 서울 버스 API 흉내다. 노선 목록·경유 정류소는 testdata 픽스처, 도착 조회는 headerCd를 고른다.
+func seoulServer(t *testing.T, arrivalCode string, calls *atomic.Int64) *busapi.Seoul {
+	t.Helper()
+	read := func(name string) []byte {
+		b, err := os.ReadFile("../adapters/busapi/testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/busRouteInfo/getBusRouteList":
+			_, _ = w.Write(read("getBusRouteList.xml"))
+		case "/busRouteInfo/getStaionByRoute":
+			_, _ = w.Write(read("getStaionByRoute.xml"))
+		case "/stationinfo/getStationByUid":
+			calls.Add(1)
+			fmt.Fprintf(w, `<ServiceResult><msgHeader><headerCd>%s</headerCd></msgHeader><msgBody/></ServiceResult>`, arrivalCode)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &busapi.Seoul{BaseURL: srv.URL, Key: "k", HTTP: srv.Client()}
+}
+
+// 공공 API가 한도 초과(headerCd 8)라고 답하면 그날 남은 호출을 멈춘다.
+func TestQuotaExceededStopsDay(t *testing.T) {
+	f := setup(t)
+	f.reserve(t, 8001, "ST100", "146", 3)
+	f.reserve(t, 8002, "ST200", "146", 3)
+	var calls atomic.Int64
+	cfg := f.cfg
+	cfg.Consumer = "engine-1"
+	cfg.PollWorkers = 1 // 정류소 2곳을 차례로: 첫 호출이 한도 초과 → 두 번째는 호출 없이 건너뜀
+	e := New(cfg, f.rdb, f.store, seoulServer(t, "8", &calls), f.tgC)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	waitFor(t, "quota error and skip", func() bool { return e.Metrics.BusQuotaErrors.Load() == 1 && e.Metrics.BusSkipped.Load() == 1 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("api calls = %d, want 1 (rest of the day skipped)", calls.Load())
+	}
+}
+
+// 정류소 마스터 동기화: 노선별 경유 정류소를 넣고, 다음 정류소로 방향을 구분하고, 번호 없는 정류소는 뺀다.
+func TestSyncStops(t *testing.T) {
+	f := setup(t)
+	var calls atomic.Int64
+	e := New(f.cfg, f.rdb, f.store, f.busC, f.tgC)
+	e.Stops = seoulServer(t, "0", &calls)
+	ctx := context.Background()
+	for range 2 { // 두 번 돌려도 같은 결과(멱등)
+		if err := e.SyncStops(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stops, err := f.store.SearchStops(ctx, "강남역", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range stops {
+		got = append(got, s.ID+"|"+s.Name+"|"+s.Next)
+	}
+	if !slices.Contains(got, "23813|강남역|강남역10번출구") || !slices.Contains(got, "22173|강남역10번출구|") {
+		t.Fatalf("stops = %v", got)
+	}
+	routes, _ := f.store.RoutesAt(ctx, "23813")
+	if !slices.Equal(routes, []string{"146", "640"}) {
+		t.Fatalf("routes at 23813 = %v", routes)
+	}
+	if n := f.count(t, `SELECT count(*) FROM stops WHERE id = '0'`); n != 0 {
+		t.Fatal("stop without number must be skipped")
+	}
+	// 동기화한 정류소로 예약할 수 있다.
+	f.reserve(t, 9001, "23813", "640", 3)
 }

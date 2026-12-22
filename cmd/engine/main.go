@@ -41,9 +41,21 @@ func main() {
 	rdb := redis.Connect(config.Str("REDIS_ADDR", "localhost:6379"), cfg.PollWorkers+cfg.SendWorkers+10)
 	defer rdb.Close()
 	httpc := &http.Client{Timeout: 10 * time.Second}
-	e := engine.New(cfg, rdb, store,
-		&busapi.Client{BaseURL: config.Must("BUS_API_URL"), HTTP: httpc},
+	// BUS_API_MODE: fake(가짜 서버 BUS_API_URL, 시드 정류소) | seoul(서울 버스정보 Open API, BUS_API_KEY, 정류소 하루 1회 동기화)
+	var bus engine.Bus
+	var seoul *busapi.Seoul
+	switch mode := config.Str("BUS_API_MODE", "fake"); mode {
+	case "fake":
+		bus = &busapi.Client{BaseURL: config.Must("BUS_API_URL"), HTTP: httpc}
+	case "seoul":
+		seoul = &busapi.Seoul{BaseURL: config.Str("BUS_SEOUL_URL", busapi.SeoulURL), Key: config.Must("BUS_API_KEY"), HTTP: httpc}
+		bus = seoul
+	default:
+		log.Fatalf("BUS_API_MODE는 fake|seoul: %q", mode)
+	}
+	e := engine.New(cfg, rdb, store, bus,
 		&telegram.Client{BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"), Token: config.Must("TELEGRAM_BOT_TOKEN"), HTTP: httpc})
+	e.Stops = seoul
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", e.MetricsHandler())

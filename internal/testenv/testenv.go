@@ -1,5 +1,5 @@
 // Package testenv는 통합 테스트용 PostgreSQL·Redis 컨테이너를 띄운다(Testcontainers).
-// migrations/ 의 SQL을 초기화 스크립트로 넣어 운영과 같은 스키마를 쓴다.
+// migrations/ 의 SQL·셸 스크립트를 초기화 스크립트로 넣어 운영과 같은 스키마를 쓴다.
 package testenv
 
 import (
@@ -31,6 +31,8 @@ func Start(ctx context.Context) (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
+	sh, _ := filepath.Glob(filepath.Join(migrations, "*.sh")) // 002_seed.sh: BUS_API_MODE가 없으니 fake 시드를 넣는다
+	scripts = append(scripts, sh...)
 	env := &Env{}
 	pg, err := tcpostgres.Run(ctx, "postgres:17-alpine",
 		tcpostgres.WithDatabase("busalarm"), tcpostgres.WithUsername("busalarm"), tcpostgres.WithPassword("test"),

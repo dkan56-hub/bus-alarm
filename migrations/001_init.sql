@@ -1,6 +1,6 @@
--- 정류소·노선 마스터. 공공 API 동기화는 다음 작업이며, 지금은 002_seed.sql로 채운다.
+-- 정류소·노선 마스터. fake 모드는 002_seed.sh, seoul 모드는 엔진의 하루 1회 동기화로 채운다.
 CREATE TABLE stops (
-    id   text PRIMARY KEY,           -- 공공 API 정류소 ID
+    id   text PRIMARY KEY,           -- 정류소 고유번호(서울 arsId)
     name text NOT NULL
 );
 

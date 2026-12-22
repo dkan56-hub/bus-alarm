@@ -1,6 +1,8 @@
 # 로컬 실행(가짜 텔레그램): cp .env.example .env && docker compose up --build -d
 # 실제 텔레그램: docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d (README 참고)
-# 엔진 2대(engine 서비스 replicas)가 가짜 버스 API와 함께 돈다.
+# 엔진 2대(engine 서비스 replicas)가 돈다. 버스 API는 .env의 BUS_API_MODE로 고른다:
+#   fake(기본): 가짜 버스 API(fakebus) + 시드 정류소 / seoul: 서울 버스정보 Open API(BUS_API_KEY) + 정류소 하루 1회 동기화
+# 모드를 바꾸면 정류소 시드가 달라지므로 docker compose down -v 로 DB 볼륨을 지우고 다시 띄운다.
 x-app: &app
   build: { context: ., args: { APP: engine } }
   restart: unless-stopped
@@ -13,7 +15,9 @@ x-app: &app
     INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
     TELEGRAM_API_URL: http://faketelegram:8080
     TELEGRAM_BOT_TOKEN: fake-token
-    BUS_API_URL: ${BUS_API_URL}
+    BUS_API_MODE: ${BUS_API_MODE:-fake}
+    BUS_API_URL: ${BUS_API_URL:-http://fakebus:8080}
+    BUS_API_KEY: ${BUS_API_KEY:-}
     BUS_API_DAILY_LIMIT: ${BUS_API_DAILY_LIMIT}
 
 services:
@@ -23,6 +27,7 @@ services:
       POSTGRES_DB: busalarm
       POSTGRES_USER: busalarm
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      BUS_API_MODE: ${BUS_API_MODE:-fake}   # 002_seed.sh: fake일 때만 시드
     # ponytail: 빈 볼륨에서 처음 뜰 때만 migrations/*.sql을 실행한다. 운영 전 마이그레이션 도구로 바꾼다.
     volumes:
       - ./migrations:/docker-entrypoint-initdb.d:ro

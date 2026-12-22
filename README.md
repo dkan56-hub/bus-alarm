@@ -9,7 +9,7 @@
 
 ## 실행 (docker compose, 가짜 텔레그램)
 
-외부 서비스는 가짜로 뜬다(가짜 공공 버스 API, 받은 메시지를 기록만 하는 가짜 텔레그램). 토큰이 필요 없다.
+외부 서비스는 가짜로 뜬다(가짜 공공 버스 API, 받은 메시지를 기록만 하는 가짜 텔레그램). 토큰이 필요 없다. 실제 버스 API는 아래 「실제 서울 버스 API로 실행하는 법」.
 
 ```sh
 cp .env.example .env          # 값 확인. .env는 커밋하지 않는다
@@ -30,11 +30,42 @@ curl "$(docker compose port --index 1 engine 9090)/metrics"
 
 내부 API(예약 생성·조회·끄기)는 `X-Internal-Token` 헤더(.env의 `INTERNAL_API_TOKEN`)로 부른다: `POST /internal/reservations`, `GET /internal/reservations?chatId=`, `GET /internal/reservations/{id}`, `POST /internal/reservations/{id}/deactivate`.
 
-시드 정류소: `ST100` 강남역(146, 360), `ST101` 강남역.신논현역 방면(146, 740), `ST200` 시청앞(146, 402), `ST300` 서울역버스환승센터(402, 740). `migrations/002_seed.sql`.
+시드 정류소(fake 모드만): `ST100` 강남역(146, 360), `ST101` 강남역.신논현역 방면(146, 740), `ST200` 시청앞(146, 402), `ST300` 서울역버스환승센터(402, 740). `migrations/002_seed.sh`(`BUS_API_MODE=fake`일 때만 넣는다).
+
+## 실제 서울 버스 API로 실행하는 법
+
+`.env`의 `BUS_API_MODE=seoul`이면 엔진이 서울특별시 버스정보 Open API(`http://ws.bus.go.kr/api/rest`, http만 됨)를 부른다.
+
+1. [공공데이터포털](https://www.data.go.kr)에 로그인해 아래 두 서비스를 각각 **활용신청**한다(개발계정). 인증키는 계정의 키 하나를 두 서비스에 함께 쓰지만, 활용신청하지 않은 서비스는 같은 키로도 401(`등록되지 않은 서비스키`)이 난다.
+   - **서울특별시_정류소정보조회 서비스** ([15000303](https://www.data.go.kr/data/15000303/openapi.do)): 도착 조회 `getStationByUid`(정류소 번호 하나로 지나는 모든 노선의 도착 예정 버스 2대씩).
+   - **서울특별시_노선정보조회 서비스** ([15000193](https://www.data.go.kr/data/15000193/openapi.do)): 정류소 마스터 동기화 `getBusRouteList`, `getStaionByRoute`.
+2. 마이페이지의 **일반 인증키(Decoding)** 를 `.env`에 직접 넣는다(Encoding 키를 넣어도 풀어서 쓴다). 키는 `.env`에만 둔다.
+   ```sh
+   BUS_API_MODE=seoul
+   BUS_API_KEY=<인증키>
+   ```
+3. 키 확인(실제 API를 부르는 테스트, CI에서는 돌지 않는다):
+   ```sh
+   set -a; . ./.env; set +a
+   docker run --rm -v "$PWD":/src -w /src -e BUS_API_KEY golang:1.27 \
+     go test -tags live -run Live -v ./internal/adapters/busapi/
+   # TestLiveArrivals: 강남역10번출구(22173) 도착 버스 목록. TestLiveRoutes: 노선 수(노선정보조회 승인 확인)
+   ```
+4. 실행. 모드를 바꿀 때는 DB 볼륨을 지운다(fake 시드 정류소가 남지 않게).
+   ```sh
+   docker compose down -v && docker compose up --build -d
+   docker compose logs -f engine   # "stop sync done routes=… routeStops=…" 확인
+   ```
+   엔진은 시작하자마자 정류소 마스터를 한 번 동기화하고, 이후 하루 1회(`lock:stopsync:{날짜}`, 엔진 1대만) 다시 한다. 실패하면 1시간 뒤 다시 하고, 한도 초과면 그날은 쉰다. 동기화가 끝나야 봇에서 정류소를 찾을 수 있다. 정류소 버튼은 `강남역 → 역삼역 방면 (23813)`처럼 다음 정류소와 번호를 함께 보여 준다.
+5. 텔레그램(가짜 또는 실제)으로 `/new` → 정류소 이름 → 버튼 → 노선 … 을 등록하면 다음 정각 분부터 실제 도착 정보로 알린다. 실제 텔레그램은 아래 절의 덮어쓰기 파일을 함께 쓴다.
+
+도착 판정: `getStationByUid`에는 남은 정류장 수 숫자 필드가 없어 도착 메시지 `arrmsg1/2`(예: `26분후[7번째 전]`, `곧 도착`)에서 읽는다. `[N번째 전]` → N, `곧 도착` → 0, `출발대기`·`운행종료` 등은 알리지 않는다. 실제 응답에서 `[N번째 전]` = `staOrd`(요청 정류소 순번) − `sectOrd`(버스 현재 구간 순번)임을 확인했다. 차량은 `vehId1/2`, 노선은 `rtNm`(노선정보조회의 `busRouteNm`과 같은 값).
+
+오류 처리: 결과 코드 `headerCd`([오류 코드표](http://api.bus.go.kr/contents/sub02/errGuide.html)) 4·23(결과 없음)은 빈 결과, 5·6·7과 HTTP 401(미등록 키)은 인증 실패, 8과 HTTP 429는 한도 초과다. 한도 초과 응답을 받으면 그날 남은 조회를 모든 엔진에서 멈춘다(`quota:busapi:{날짜}`를 한도로 채움). 지표 `busalarm_busapi_errors_total{kind="auth|quota|other"}`. 요청 주소에 키가 들어가므로 전송 오류는 주소를 빼고 기록한다.
 
 ## 실제 텔레그램으로 확인하는 법
 
-버스 도착 정보는 계속 가짜 API를 쓰고, 텔레그램만 실제로 바꾼다. 업데이트는 long polling으로 받으므로 공개 URL이 필요 없다.
+아래는 가짜 버스 API(fake 모드)로 텔레그램만 실제로 바꾸는 순서다. seoul 모드와 함께 써도 된다. 업데이트는 long polling으로 받으므로 공개 URL이 필요 없다.
 
 1. 텔레그램에서 [@BotFather](https://t.me/BotFather)에게 `/newbot`을 보내 봇을 만들고 토큰을 받는다.
 2. `.env`를 만들고 토큰을 직접 넣는다. 토큰은 `.env`에만 둔다(커밋·채팅·이슈에 붙이지 않는다).
@@ -135,7 +166,7 @@ cmd/engine     알림 엔진 실행 단위(여러 대 가능)
 cmd/fakes      가짜 공공 버스 API / 가짜 텔레그램 (FAKE=bus|telegram)
 internal/domain    예약 규칙(요일·시간대, 서울 시간), 알림 조건(N정거장 이내), 멱등 키
 internal/engine    scheduler → grouper → poller → judge → sender, 지표
-internal/adapters  postgres, redis(Streams 소비·잠금·속도 제한), busapi, telegram
+internal/adapters  postgres, redis(Streams 소비·잠금·속도 제한), busapi(가짜 | 서울), telegram
 internal/api       API HTTP 처리기
 internal/bot       텔레그램 봇 대화(/start, /new, /list …)
 internal/admin     관리 API(/admin/api/*), GitHub 로그인, 화면 정적 파일
@@ -178,4 +209,5 @@ PR 검사(GitHub Actions `ci`): gofmt, go vet, golangci-lint, 단위 테스트, 
 - 마이그레이션은 PostgreSQL 컨테이너 초기화 스크립트로 처음 한 번만 실행한다. 운영 전에 마이그레이션 도구를 붙인다.
 - 마이그레이션이 아직 운영 DB에 적용된 적이 없어 001_init.sql을 직접 고쳐 왔다. 첫 배포 후에는 새 파일로만 바꾼다.
 - 봇 답장은 발송 큐를 거치지 않고 바로 보낸다(대화형이라 양이 적다). 사용자가 많아지면 같은 속도 제한을 건다.
-- 실제 공공 API 연결, GHCR 푸시·배포는 다음 작업.
+- GHCR 푸시·배포는 다음 작업.
+- 정류소 동기화는 없어진 정류소·노선을 지우지 않는다(예약이 참조). 노선 목록은 `getBusRouteList`의 검색어가 필수라 숫자 0~9로 찾아 합친다.

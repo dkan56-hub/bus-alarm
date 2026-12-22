@@ -3,10 +3,12 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/dkan56-hub/bus-alarm/internal/adapters/busapi"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
 	"github.com/dkan56-hub/bus-alarm/internal/domain"
 )
@@ -43,7 +45,8 @@ func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Ar
 			return a, nil
 		}
 	}
-	ok, used, err := redis.TakeQuota(ctx, e.RDB, "quota:busapi:"+date, e.Cfg.DailyLimit, 48*time.Hour)
+	quotaKey := "quota:busapi:" + date
+	ok, used, err := redis.TakeQuota(ctx, e.RDB, quotaKey, e.Cfg.DailyLimit, 48*time.Hour)
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +60,19 @@ func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Ar
 	defer cancel()
 	a, err := e.Bus.Arrivals(cctx, stopID)
 	if err != nil {
+		e.stat(ctx, StatBusError) // 관리 대시보드는 종류 구분 없이 센다
+	}
+	switch {
+	case errors.Is(err, busapi.ErrQuota):
+		// 공공 API가 한도 초과라고 답하면 오늘 남은 호출을 모두 멈춘다(모든 엔진이 같은 카운터를 본다).
+		e.Metrics.BusQuotaErrors.Add(1)
+		e.RDB.Set(ctx, quotaKey, e.Cfg.DailyLimit, 48*time.Hour)
+		return nil, err
+	case errors.Is(err, busapi.ErrAuth):
+		e.Metrics.BusAuthErrors.Add(1)
+		return nil, err
+	case err != nil:
 		e.Metrics.BusErrors.Add(1)
-		e.stat(ctx, StatBusError)
 		return nil, err
 	}
 	b, _ := json.Marshal(a)
