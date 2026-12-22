@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,6 +192,10 @@ func TestConversationToAlert(t *testing.T) {
 		t.Fatalf("reservations = %v %v", rs, err)
 	}
 
+	// 이미 감시 중이던 예약으로 둔다(첫 판정에 조건 안 차량은 알리지 않는 규칙은 엔진 테스트 TestNextBusOnly).
+	for _, r := range rs {
+		f.rdb.Set(ctx, fmt.Sprintf("seen:%d:%s", r.ID, domain.ServiceDate(time.Now())), "1", time.Hour)
+	}
 	// 엔진이 봇으로 만든 예약을 보고 알림을 보낸다(가짜 버스 API).
 	fake := busapi.NewFake(map[string][]domain.Arrival{"ST100": {{RouteNo: "146", VehicleID: "V1", RemainingStops: 2}}})
 	bs := httptest.NewServer(fake)
@@ -279,5 +284,21 @@ func TestWebhook(t *testing.T) {
 	}
 	if msgs := f.tg.Messages(); len(msgs) != 1 || msgs[0].ChatID != 777 || !strings.Contains(msgs[0].Text, "/new") {
 		t.Fatalf("webhook reply = %+v", msgs)
+	}
+}
+
+func TestRoutesPerRow(t *testing.T) {
+	for _, tc := range []struct {
+		routes []string
+		want   int
+	}{
+		{[]string{"146", "360", "9711"}, 4},
+		{[]string{"146", "강남06-1"}, 3},
+		{[]string{"146", "9303하남"}, 2},
+		{[]string{"1550-1(예약)오산"}, 1},
+	} {
+		if got := routesPerRow(tc.routes); got != tc.want {
+			t.Errorf("routesPerRow(%v) = %d, want %d", tc.routes, got, tc.want)
+		}
 	}
 }

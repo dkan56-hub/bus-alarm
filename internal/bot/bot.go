@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/postgres"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
@@ -187,6 +188,25 @@ func (b *Bot) askStopCandidates(ctx context.Context, chat int64, c *conv, q stri
 	return b.saveAndSay(ctx, chat, c, "정류소를 골라 주세요. 없으면 다른 이름을 보내 주세요.", rows...)
 }
 
+// routesPerRow는 버튼 글자가 잘리지 않게 한 줄 개수를 고른다(휴대폰 화면 기준, 버튼 하나에 한글 약 12자).
+// "146번"뿐이면 4개, "9303번 (하남)"처럼 구분이 붙으면 2개, 아주 길면 1개.
+func routesPerRow(routes []string) int {
+	longest := 0
+	for _, r := range routes {
+		longest = max(longest, utf8.RuneCountInString(domain.RouteLabel(r)))
+	}
+	switch {
+	case longest <= 6:
+		return 4
+	case longest <= 8:
+		return 3
+	case longest <= 14:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // stopLabel은 같은 이름의 정류소(길 양쪽 등)를 구분하도록 다음 정류소와 번호를 붙인다.
 func stopLabel(s postgres.Stop) string {
 	if s.Next == "" {
@@ -222,10 +242,10 @@ func (b *Bot) onButton(ctx context.Context, chat int64, data string) error {
 			return b.say(ctx, chat, "이 정류소를 지나는 버스 정보가 없어요. 다른 정류소를 보내 주세요.")
 		}
 		var rows [][]telegram.Button
-		for chunk := range slices.Chunk(routes, 4) {
+		for chunk := range slices.Chunk(routes, routesPerRow(routes)) {
 			row := make([]telegram.Button, len(chunk))
 			for i, r := range chunk {
-				row[i] = telegram.Button{Text: r + "번", Data: "route:" + r}
+				row[i] = telegram.Button{Text: domain.RouteLabel(r), Data: "route:" + r}
 			}
 			rows = append(rows, row)
 		}
@@ -296,7 +316,7 @@ func (c *conv) reservation(chat int64) domain.Reservation {
 }
 
 func summary(r domain.Reservation) string {
-	return fmt.Sprintf("%s %s번 · %s %s~%s · %d정거장 전", r.StopName, r.RouteNo, domain.WeekdaysLabel(r.Weekdays), r.Start, r.End, r.StopsBefore)
+	return fmt.Sprintf("%s %s · %s %s~%s · %d정거장 전", r.StopName, domain.RouteLabel(r.RouteNo), domain.WeekdaysLabel(r.Weekdays), r.Start, r.End, r.StopsBefore)
 }
 
 func (b *Bot) list(ctx context.Context, chat int64) error {
