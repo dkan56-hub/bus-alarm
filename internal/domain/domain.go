@@ -4,6 +4,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -118,6 +119,7 @@ type Arrival struct {
 	RouteNo        string `json:"routeNo"`
 	VehicleID      string `json:"vehicleId"`
 	RemainingStops int    `json:"remainingStops"`
+	Minutes        int    `json:"minutes,omitempty"` // 도착까지 약 몇 분. 0이면 모름
 }
 
 // ShouldNotify는 이 버스가 예약 조건(같은 노선, N정거장 이내)에 맞는지 본다.
@@ -130,12 +132,40 @@ func SentKey(reservationID int64, date, vehicleID string) string {
 	return fmt.Sprintf("sent:%d:%s:%s", reservationID, date, vehicleID)
 }
 
-// Message는 사용자에게 보낼 알림 문구다.
-func Message(routeNo, stopName string, remainingStops int) string {
-	if remainingStops == 0 {
-		return fmt.Sprintf("🚌 %s번이 %s에 곧 도착해요.", routeNo, stopName)
+// Message는 사용자에게 보낼 알림 문구다. minutes가 0이면 도착 예정 시간을 넣지 않는다.
+// 1정거장 이하는 "곧 도착", 그 밖은 남은 정거장 수.
+func Message(routeNo, stopName string, remainingStops, minutes int) string {
+	eta := ""
+	if minutes > 0 {
+		eta = fmt.Sprintf("약 %d분", minutes)
 	}
-	return fmt.Sprintf("🚌 %s번이 %s %d정거장 전이에요.", routeNo, stopName, remainingStops)
+	route := RouteLabel(routeNo)
+	switch {
+	case remainingStops <= 1 && eta != "":
+		return fmt.Sprintf("🚌 %s이 %s에 곧 도착해요(%s).", route, stopName, eta)
+	case remainingStops <= 1:
+		return fmt.Sprintf("🚌 %s이 %s에 곧 도착해요.", route, stopName)
+	case eta != "":
+		return fmt.Sprintf("🚌 %s이 %s %d정거장 전이에요(%s).", route, stopName, remainingStops, eta)
+	default:
+		return fmt.Sprintf("🚌 %s이 %s %d정거장 전이에요.", route, stopName, remainingStops)
+	}
+}
+
+// 노선 이름 = 번호 + 구분. 서울 버스 API의 노선명(busRouteNm, rtNm)은 경기·인천 노선에 지역을 붙이고
+// ("9303하남", "2000-1남양주", "1007(예약)화성", "M4403화성", "P9201(퇴근)용인"), 서울 노선 일부에 출근·퇴근 같은 구분을 붙인다("8442출근").
+// 안내용 이름(busRouteAbrv)은 "9303"으로 지역이 없어 같은 번호의 다른 지역 노선을 구분하지 못한다(1000고양·1000구리).
+// 마을버스("강남06-1")는 이름이 지역으로 시작하므로 그대로 둔다.
+var routeNameRe = regexp.MustCompile(`^([A-Z]?\d+(?:-\d+)?[A-Z]?)(\D.*)$`)
+
+// RouteLabel은 노선 이름을 사용자에게 보일 표기로 바꾼다: "146" → "146번", "9303하남" → "9303번 (하남)".
+func RouteLabel(routeNo string) string {
+	m := routeNameRe.FindStringSubmatch(routeNo)
+	if m == nil {
+		return routeNo + "번"
+	}
+	tag := strings.Join(strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(m[2])), " ")
+	return m[1] + "번 (" + tag + ")"
 }
 
 var (

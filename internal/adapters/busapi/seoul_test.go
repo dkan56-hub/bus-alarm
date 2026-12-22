@@ -30,12 +30,12 @@ func TestSeoulArrivalsFromRealResponse(t *testing.T) {
 	}
 	got := seoulArrivals(items)
 	want := []domain.Arrival{
-		{RouteNo: "640", VehicleID: "114050141", RemainingStops: 4},
-		{RouteNo: "640", VehicleID: "114050250", RemainingStops: 10},
-		{RouteNo: "4312", VehicleID: "122014053", RemainingStops: 9},
-		{RouteNo: "4312", VehicleID: "122014070", RemainingStops: 13},
-		{RouteNo: "9711", VehicleID: "111021411", RemainingStops: 2},
-		{RouteNo: "9711", VehicleID: "111021324", RemainingStops: 4},
+		{RouteNo: "640", VehicleID: "114050141", RemainingStops: 4, Minutes: 14},
+		{RouteNo: "640", VehicleID: "114050250", RemainingStops: 10, Minutes: 27},
+		{RouteNo: "4312", VehicleID: "122014053", RemainingStops: 9, Minutes: 25},
+		{RouteNo: "4312", VehicleID: "122014070", RemainingStops: 13, Minutes: 33},
+		{RouteNo: "9711", VehicleID: "111021411", RemainingStops: 2, Minutes: 4},
+		{RouteNo: "9711", VehicleID: "111021324", RemainingStops: 4, Minutes: 15},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("arrivals\n got %+v\nwant %+v", got, want)
@@ -126,5 +126,16 @@ func TestSeoulClient(t *testing.T) {
 	dead := &Seoul{BaseURL: "http://127.0.0.1:1", Key: "SECRET-KEY", HTTP: srv.Client()}
 	if _, err := dead.Arrivals(context.Background(), "22173"); err == nil || strings.Contains(err.Error(), "SECRET-KEY") {
 		t.Fatalf("err = %v (must not contain key)", err)
+	}
+}
+
+func TestMinutes(t *testing.T) {
+	for msg, want := range map[string]int{
+		"26분후[7번째 전]": 26, "10분1초후 [6번째 전]": 10, "3분40초후[2번째 전]": 4, "45초후[1번째 전]": 1, "10초후": 1,
+		"[막차] 3분후[1번째 전]": 3, "곧 도착": 0, "출발대기": 0, "운행종료": 0,
+	} {
+		if got := Minutes(msg); got != want {
+			t.Errorf("Minutes(%q) = %d, want %d", msg, got, want)
+		}
 	}
 }

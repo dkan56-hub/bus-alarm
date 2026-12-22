@@ -16,6 +16,7 @@ import (
 type Metrics struct {
 	BusCalls, BusSkipped, BusErrors, CacheHits atomic.Int64
 	BusAuthErrors, BusQuotaErrors              atomic.Int64
+	FirstLookSkipped                           atomic.Int64 // 첫 판정 때 이미 조건 안이라 알리지 않은 차량
 	Sent, DeadLettered, Blocked, DailyCapped   atomic.Int64
 	delaySumMs, delayCount                     atomic.Int64
 }
@@ -82,6 +83,7 @@ func (e *Engine) MetricsHandler() http.Handler {
 		counter("busalarm_sent_total", "Notifications delivered to Telegram.", m.Sent.Load())
 		counter("busalarm_dead_lettered_total", "Notifications moved to the DLQ.", m.DeadLettered.Load())
 		counter("busalarm_daily_capped_total", "Alerts not sent because the reservation hit its daily cap.", m.DailyCapped.Load())
+		counter("busalarm_first_look_skipped_total", "Vehicles already within range on a reservation's first look of the day (not alerted).", m.FirstLookSkipped.Load())
 		counter("busalarm_blocked_total", "Sends rejected with 403 (user paused).", m.Blocked.Load())
 		fmt.Fprintf(w, "# HELP busalarm_send_delay_seconds Detection to Telegram response.\n# TYPE busalarm_send_delay_seconds summary\n")
 		fmt.Fprintf(w, "busalarm_send_delay_seconds_sum %.3f\nbusalarm_send_delay_seconds_count %d\n",

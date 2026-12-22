@@ -143,7 +143,7 @@ func seoulArrivals(items []seoulItem) []domain.Arrival {
 		for _, b := range [][2]string{{it.VehID1, it.ArrMsg1}, {it.VehID2, it.ArrMsg2}} {
 			n, ok := RemainingStops(b[1])
 			if ok && b[0] != "" && b[0] != "0" {
-				out = append(out, domain.Arrival{RouteNo: it.RtNm, VehicleID: b[0], RemainingStops: n})
+				out = append(out, domain.Arrival{RouteNo: it.RtNm, VehicleID: b[0], RemainingStops: n, Minutes: Minutes(b[1])})
 			}
 		}
 	}
@@ -165,6 +165,20 @@ func RemainingStops(msg string) (int, bool) {
 		return 0, true
 	}
 	return 0, false
+}
+
+var etaRe = regexp.MustCompile(`^\D*?(?:(\d+)분)?(?:(\d+)초)?후`)
+
+// Minutes는 도착 메시지의 "26분후", "3분12초후", "45초후"에서 도착까지 약 몇 분인지 읽는다(반올림, 최소 1).
+// 시간이 없으면("곧 도착" 등) 0.
+func Minutes(msg string) int {
+	m := etaRe.FindStringSubmatch(msg)
+	if m == nil || (m[1] == "" && m[2] == "") {
+		return 0
+	}
+	min, _ := strconv.Atoi(m[1])
+	sec, _ := strconv.Atoi(m[2])
+	return max((min*60+sec+30)/60, 1)
 }
 
 // Route는 노선 하나다. Name은 rtNm·busRouteNm(예: "146")이고 예약의 route_no로 쓴다.

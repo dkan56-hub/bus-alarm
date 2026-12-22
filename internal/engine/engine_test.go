@@ -111,6 +111,8 @@ func (f *fixture) reserve(t *testing.T, chat int64, stop, route string, stopsBef
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 이미 감시 중이던 예약으로 둔다(그날 첫 판정을 지난 상태). 첫 판정 규칙은 TestNextBusOnly에서 본다.
+	f.rdb.Set(context.Background(), "seen:"+strconv.FormatInt(r.ID, 10)+":"+domain.ServiceDate(time.Now()), "1", time.Hour)
 	return r
 }
 
@@ -494,5 +496,40 @@ func TestSyncStopsBudgetRotates(t *testing.T) {
 	}
 	if !slices.Equal(order, []string{"100100022", "100100097", "100100022"}) {
 		t.Fatalf("sync order = %v", order)
+	}
+}
+
+// 다음 버스 기준: 예약을 처음 볼 때 이미 조건 안에 있던 차량(V1)은 알리지 않고,
+// 조건 밖에 있다가 들어온 차량(V2)부터 알린다. 문구에 남은 정거장 수와 도착 예정 시간.
+func TestNextBusOnly(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	r := f.reserve(t, 9101, "ST100", "146", 3)
+	f.rdb.Del(ctx, "seen:"+strconv.FormatInt(r.ID, 10)+":"+domain.ServiceDate(time.Now())) // 방금 등록한 예약
+	f.bus.Set("ST100", []domain.Arrival{
+		{RouteNo: "146", VehicleID: "V1", RemainingStops: 2, Minutes: 3},
+		{RouteNo: "146", VehicleID: "V2", RemainingStops: 6, Minutes: 12},
+	})
+	e, _ := f.start(t, "engine-1", nil)
+	waitFor(t, "first look", func() bool { return e.Metrics.FirstLookSkipped.Load() == 1 })
+	time.Sleep(300 * time.Millisecond)
+	if n := len(f.tg.Messages()); n != 0 {
+		t.Fatalf("first look sent %d messages, want 0 (V1 was already within range)", n)
+	}
+
+	// 다음 분: V1은 더 가까워지고 V2가 조건 안으로 들어온다.
+	f.bus.Set("ST100", []domain.Arrival{
+		{RouteNo: "146", VehicleID: "V1", RemainingStops: 1, Minutes: 1},
+		{RouteNo: "146", VehicleID: "V2", RemainingStops: 3, Minutes: 7},
+	})
+	f.rdb.Del(ctx, "arrivals:ST100")
+	if n, err := e.ScheduleOnce(ctx, time.Now().Add(time.Minute)); err != nil || n != 1 {
+		t.Fatalf("ScheduleOnce next minute = %d, %v", n, err)
+	}
+	waitFor(t, "V2 alert", func() bool { return len(f.tg.Messages()) >= 1 })
+	time.Sleep(300 * time.Millisecond)
+	msgs := f.tg.Messages()
+	if len(msgs) != 1 || msgs[0].Text != "🚌 146번이 강남역 3정거장 전이에요(약 7분)." {
+		t.Fatalf("messages = %+v, want only V2", msgs)
 	}
 }

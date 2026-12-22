@@ -92,12 +92,12 @@ func TestShouldNotify(t *testing.T) {
 		a    Arrival
 		want bool
 	}{
-		{Arrival{"146", "V1", 3}, true}, // 경계 포함
-		{Arrival{"146", "V1", 0}, true},
-		{Arrival{"146", "V1", 4}, false},
-		{Arrival{"360", "V1", 1}, false}, // 다른 노선
-		{Arrival{"146", "", 1}, false},   // 차량 ID 없으면 멱등 키를 못 만든다
-		{Arrival{"146", "V1", -1}, false},
+		{Arrival{RouteNo: "146", VehicleID: "V1", RemainingStops: 3}, true}, // 경계 포함
+		{Arrival{RouteNo: "146", VehicleID: "V1", RemainingStops: 0}, true},
+		{Arrival{RouteNo: "146", VehicleID: "V1", RemainingStops: 4}, false},
+		{Arrival{RouteNo: "360", VehicleID: "V1", RemainingStops: 1}, false}, // 다른 노선
+		{Arrival{RouteNo: "146", VehicleID: "", RemainingStops: 1}, false},   // 차량 ID 없으면 멱등 키를 못 만든다
+		{Arrival{RouteNo: "146", VehicleID: "V1", RemainingStops: -1}, false},
 	}
 	for _, c := range cases {
 		if got := r.ShouldNotify(c.a); got != c.want {
@@ -156,7 +156,40 @@ func TestParseClockShortHour(t *testing.T) {
 }
 
 func TestMessage(t *testing.T) {
-	if got := Message("146", "강남역", 3); got != "🚌 146번이 강남역 3정거장 전이에요." {
+	if got := Message("146", "강남역", 3, 0); got != "🚌 146번이 강남역 3정거장 전이에요." {
 		t.Fatal(got)
+	}
+}
+
+func TestRouteLabel(t *testing.T) {
+	// 실제 노선명(getBusRouteList busRouteNm, 2026-12-22)
+	for in, want := range map[string]string{
+		"146": "146번", "N6000": "N6000번", "강남06-1": "강남06-1번", "서울02출근": "서울02출근번",
+		"9303하남": "9303번 (하남)", "2000-1남양주": "2000-1번 (남양주)", "1000인천": "1000번 (인천)",
+		"1007(예약)화성": "1007번 (예약 화성)", "8442출근": "8442번 (출근)", "5522A난곡": "5522A번 (난곡)",
+		"G1003화성": "G1003번 (화성)", "M4403(예약)화성": "M4403번 (예약 화성)", "P9201(퇴근)용인": "P9201번 (퇴근 용인)",
+		"1101N용인": "1101N번 (용인)", "5001-1A용인": "5001-1A번 (용인)", "새벽A741": "새벽A741번", "0411": "0411번",
+	} {
+		if got := RouteLabel(in); got != want {
+			t.Errorf("RouteLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMessageVariants(t *testing.T) {
+	for _, tc := range []struct {
+		route string
+		stops int
+		min   int
+		want  string
+	}{
+		{"146", 3, 5, "🚌 146번이 강남역9번출구 3정거장 전이에요(약 5분)."},
+		{"146", 2, 0, "🚌 146번이 강남역9번출구 2정거장 전이에요."},
+		{"9303하남", 1, 2, "🚌 9303번 (하남)이 강남역9번출구에 곧 도착해요(약 2분)."},
+		{"146", 0, 0, "🚌 146번이 강남역9번출구에 곧 도착해요."},
+	} {
+		if got := Message(tc.route, "강남역9번출구", tc.stops, tc.min); got != tc.want {
+			t.Errorf("Message(%s,%d,%d) = %q, want %q", tc.route, tc.stops, tc.min, got, tc.want)
+		}
 	}
 }
