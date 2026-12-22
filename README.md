@@ -75,7 +75,7 @@ docker compose up --build -d
 open http://localhost:8080/admin/
 ```
 
-스키마가 바뀌었으므로(`migrations/003_admin.sql`) 예전 볼륨이 있으면 `docker compose down -v` 후 다시 띄운다(초기화 스크립트는 빈 볼륨에서만 돈다).
+스키마가 바뀌었으므로(`migrations/004_admin.sql`) 예전 볼륨이 있으면 `docker compose down -v` 후 다시 띄운다(초기화 스크립트는 빈 볼륨에서만 돈다).
 
 화면만 고칠 때는 `cd web/admin && npm ci && npm run dev`(Vite 개발 서버가 `/admin/api`를 localhost:8080으로 넘긴다).
 
