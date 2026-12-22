@@ -427,6 +427,12 @@ func TestQuotaExceededStopsDay(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("api calls = %d, want 1 (rest of the day skipped)", calls.Load())
 	}
+	// 관리 대시보드의 공공 API 호출·오류 카운터도 오른다.
+	for _, name := range []string{StatBusCall, StatBusError} {
+		if keys := f.rdb.Keys(context.Background(), "stat:"+name+":*").Val(); len(keys) == 0 {
+			t.Errorf("dashboard counter %s not incremented", name)
+		}
+	}
 }
 
 // 정류소 마스터 동기화: 노선별 경유 정류소를 넣고, 다음 정류소로 방향을 구분하고, 번호 없는 정류소는 뺀다.
