@@ -39,6 +39,7 @@ func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Ar
 		var a []domain.Arrival
 		if json.Unmarshal(b, &a) == nil {
 			e.Metrics.CacheHits.Add(1)
+			e.stat(ctx, StatCacheHit)
 			return a, nil
 		}
 	}
@@ -51,11 +52,13 @@ func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Ar
 		return nil, fmt.Errorf("daily bus api limit reached (%d/%d), skipped", used, e.Cfg.DailyLimit)
 	}
 	e.Metrics.BusCalls.Add(1)
+	e.stat(ctx, StatBusCall)
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	a, err := e.Bus.Arrivals(cctx, stopID)
 	if err != nil {
 		e.Metrics.BusErrors.Add(1)
+		e.stat(ctx, StatBusError)
 		return nil, err
 	}
 	b, _ := json.Marshal(a)

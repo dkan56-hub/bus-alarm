@@ -1,4 +1,4 @@
-// 알림 API 실행 단위: 헬스 체크, 예약 내부 API, 텔레그램 봇 대화.
+// 알림 API 실행 단위: 헬스 체크, 예약 내부 API, 텔레그램 봇 대화, 운영자 관리 페이지(/admin/).
 //
 // TELEGRAM_UPDATES로 봇 업데이트 수신 방식을 고른다:
 //
@@ -22,6 +22,7 @@ import (
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/postgres"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/telegram"
+	"github.com/dkan56-hub/bus-alarm/internal/admin"
 	"github.com/dkan56-hub/bus-alarm/internal/api"
 	"github.com/dkan56-hub/bus-alarm/internal/bot"
 	"github.com/dkan56-hub/bus-alarm/internal/config"
@@ -42,6 +43,20 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/", (&api.Server{Store: store, RDB: rdb, Token: config.Must("INTERNAL_API_TOKEN")}).Handler())
+
+	// 관리 페이지(/admin/). GitHub OAuth 설정이나 로컬 개발 모드(ADMIN_DEV_NOAUTH=1, APP_ENV=local)가 있을 때만 켠다.
+	auth, err := admin.AuthFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if auth != nil {
+		mux.Handle("/admin/", (&admin.Server{
+			Store: store, RDB: rdb, Auth: auth, Env: config.Str("APP_ENV", ""),
+			DailyLimit: int64(config.Int("BUS_API_DAILY_LIMIT", 1000)),
+			StaticDir:  config.Str("ADMIN_STATIC_DIR", ""),
+		}).Handler())
+		slog.Info("admin page enabled", "devNoAuth", auth.DevNoAuth)
+	}
 
 	switch mode := config.Str("TELEGRAM_UPDATES", "off"); mode {
 	case "off":

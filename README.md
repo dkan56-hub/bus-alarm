@@ -4,7 +4,7 @@
 
 - 기획·결정의 정본: 비공개 Notion SSOT(ADR 포함)
 - 구성: 텔레그램 봇(예약 요청·응답), 운영자 관리 페이지, 서버(알림 API + 알림 엔진, PostgreSQL, Redis)
-- 언어: Go(API·엔진), React + TypeScript(관리 페이지, 아직 없음)
+- 언어: Go(API·엔진), React + TypeScript(관리 페이지)
 - 아키텍처 구조도: _(링크 자리: 공개 가능한 구조도를 만들면 여기에 연결)_
 
 ## 실행 (docker compose, 가짜 텔레그램)
@@ -57,6 +57,72 @@ curl "$(docker compose port --index 1 engine 9090)/metrics"
 
 같은 봇 토큰으로 long polling은 한 프로세스만 돌릴 수 있다(api 1대). 운영에서는 웹훅을 쓴다: `TELEGRAM_UPDATES=webhook`, `TELEGRAM_WEBHOOK_SECRET`(임의 문자열), `TELEGRAM_WEBHOOK_URL=https://<공개 주소>/telegram/webhook`. 시작할 때 setWebhook을 등록하고, 비밀 헤더가 맞는 요청만 받는다.
 
+## 운영자 관리 페이지
+
+운영자만 보는 화면이다: 대시보드(30초 새로고침), 예약(검색·상태 필터·켜기/끄기), 발송 기록, 실패 작업(DLQ 다시 보내기·버리기 + 실행 기록), 부하 테스트 결과, 로그인. 별도 서버 없이 api가 `/admin/`에서 화면(`web/admin` 빌드 결과)과 API(`/admin/api/*`)를 함께 낸다. 화면 캡처: [docs/admin](docs/admin).
+
+### 로컬에서 열기(로그인 생략)
+
+`.env`에 다음 두 줄이 있으면(`.env.example` 기본값) 로그인 없이 열린다. `APP_ENV`가 `local`이 아닌데 `ADMIN_DEV_NOAUTH=1`이면 api가 시작을 거부한다.
+
+```sh
+APP_ENV=local
+ADMIN_DEV_NOAUTH=1
+```
+
+```sh
+docker compose up --build -d
+open http://localhost:8080/admin/
+```
+
+스키마가 바뀌었으므로(`migrations/003_admin.sql`) 예전 볼륨이 있으면 `docker compose down -v` 후 다시 띄운다(초기화 스크립트는 빈 볼륨에서만 돈다).
+
+화면만 고칠 때는 `cd web/admin && npm ci && npm run dev`(Vite 개발 서버가 `/admin/api`를 localhost:8080으로 넘긴다).
+
+### GitHub 로그인 설정(로컬 외 환경)
+
+1. GitHub → Settings → Developer settings → OAuth Apps → **New OAuth App**
+   - Application name: `bus-alarm admin`(아무 이름)
+   - Homepage URL: 관리 페이지 주소. 로컬 확인이면 `http://localhost:8080`
+   - Authorization callback URL: `<주소>/admin/auth/callback`. 로컬이면 `http://localhost:8080/admin/auth/callback`
+2. 만든 앱에서 **Client ID**를 복사하고 **Generate a new client secret**으로 Client Secret을 만든다.
+3. `.env`에 넣는다. Client Secret과 세션 키는 `.env`에만 둔다(커밋·채팅·이슈에 붙이지 않는다).
+   ```sh
+   ADMIN_DEV_NOAUTH=              # 비워야 GitHub 로그인을 쓴다
+   ADMIN_BASE_URL=http://localhost:8080   # OAuth 앱의 주소와 같게. https면 쿠키에 Secure가 붙는다
+   ADMIN_GITHUB_ALLOW=dkan56-hub  # 들어올 수 있는 GitHub 계정(쉼표로 여러 개)
+   GITHUB_CLIENT_ID=<Client ID>
+   GITHUB_CLIENT_SECRET=<Client Secret>
+   ADMIN_SESSION_KEY=<openssl rand -hex 32 결과>
+   ```
+4. `docker compose up -d api` 후 `http://localhost:8080/admin/` → GitHub로 로그인. 허용 목록 밖 계정은 403.
+
+로그인 흐름: `/admin/auth/login`(state 쿠키) → GitHub → `/admin/auth/callback`(state 확인, 코드로 토큰을 받아 GitHub 로그인 확인, 토큰은 저장하지 않음) → 허용 목록 확인 → 서명된(HMAC-SHA256) 세션 쿠키(12시간, HttpOnly, SameSite=Lax). 쓰기 API는 `X-Admin-Request: 1` 헤더도 요구한다(CSRF 방어). 관리 설정이 하나도 없으면 관리 페이지는 꺼진다.
+
+### 수치는 어디서 오나
+
+| 화면 값 | 출처 |
+| --- | --- |
+| 활성 예약·사용자·오늘 쉬기 | DB `reservations`, `users.pause_date` |
+| 지금 감시 중인 정류소·예약 | 스케줄러와 같은 규칙(활성, 쉬는 날 제외, 지금 요일·시간대)으로 DB에서 계산 |
+| 발송 지연 중앙값·95%(최근 1시간), 시간대별 발송 수(오늘) | DB `deliveries`(결과 `sent`만) |
+| 공공 API 오늘 호출/한도 | Redis `quota:busapi:{날짜}` / `BUS_API_DAILY_LIMIT` |
+| 조회·발송 큐 대기, DLQ | Redis Streams(그룹 lag + pending, `send:dlq` 길이) |
+| 엔진 인스턴스, 스케줄 담당 | 엔진이 10초마다 남기는 하트비트(ZSET `engines`, 30초 넘게 소식 없으면 제외), `lock:schedule:{분}`의 주인 |
+| 캐시 적중률·API 호출·오류(최근 1시간) | 엔진이 남기는 분 단위 카운터 `stat:{이름}:{분}`(2시간 보관) 최근 60개 합 |
+
+엔진 `/metrics`는 프로세스별 누적값이라 "최근 1시간"이나 여러 대 합계를 낼 수 없어 쓰지 않는다(Prometheus용으로 그대로 둔다).
+
+### 부하 테스트 결과 넣기
+
+k6 실행 스크립트가 회차마다 `load_test_runs`에 한 줄을 넣는다(95% 지연 5초 이내면 통과). 손으로 넣는 예:
+
+```sh
+docker compose exec -T postgres psql -U busalarm -d busalarm -c \
+  "INSERT INTO load_test_runs (reservations, stops, engines, send_workers, sent, p50_ms, p95_ms, note)
+   VALUES (100000, 2000, 4, 32, 81220, 1700, 4100, 'k6 peak 1h')"
+```
+
 ## 봇 명령
 
 `/start` 사용자 연결·사용법, `/new` 대화형 예약(정류소 이름 → 후보 버튼 → 버스 번호 → 평일/매일/직접 → 시작·끝 시각 → 3/5정거장 전 → 확인), `/list`, `/off n`, `/on n`, `/delete n`, `/pause`(오늘만 쉬기), `/cancel`. 대화 진행 상태는 Redis에 10분 동안 둔다. 1인당 예약 5개, 자정을 넘는 시간대는 거절, 예약 하나에 하루 최대 3회 알림.
@@ -64,7 +130,7 @@ curl "$(docker compose port --index 1 engine 9090)/metrics"
 ## 구조
 
 ```
-cmd/api        알림 API 실행 단위: 헬스 체크, 예약 내부 API, 텔레그램 봇(polling|webhook)
+cmd/api        알림 API 실행 단위: 헬스 체크, 예약 내부 API, 텔레그램 봇(polling|webhook), 관리 페이지(/admin/)
 cmd/engine     알림 엔진 실행 단위(여러 대 가능)
 cmd/fakes      가짜 공공 버스 API / 가짜 텔레그램 (FAKE=bus|telegram)
 internal/domain    예약 규칙(요일·시간대, 서울 시간), 알림 조건(N정거장 이내), 멱등 키
@@ -72,6 +138,8 @@ internal/engine    scheduler → grouper → poller → judge → sender, 지표
 internal/adapters  postgres, redis(Streams 소비·잠금·속도 제한), busapi, telegram
 internal/api       API HTTP 처리기
 internal/bot       텔레그램 봇 대화(/start, /new, /list …)
+internal/admin     관리 API(/admin/api/*), GitHub 로그인, 화면 정적 파일
+web/admin          관리 페이지 화면(React + TypeScript + Vite)
 migrations/        스키마와 시드(SQL)
 ```
 
@@ -97,9 +165,12 @@ go test ./...          # 단위 + 통합(Docker 필요)
 # Go 없이 Docker로
 docker run --rm -v "$PWD":/src -w /src -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal golang:1.27 go test ./...
+
+# 관리 페이지 화면
+cd web/admin && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
-PR 검사(GitHub Actions `ci`): gofmt, go vet, golangci-lint, 단위 테스트, 통합 테스트, api·engine 이미지 빌드.
+PR 검사(GitHub Actions `ci`): gofmt, go vet, golangci-lint, 단위 테스트, 통합 테스트, 관리 페이지 화면(lint·typecheck·test·build), api·engine 이미지 빌드.
 
 ## MVP에서 정한 것
 
@@ -107,4 +178,4 @@ PR 검사(GitHub Actions `ci`): gofmt, go vet, golangci-lint, 단위 테스트, 
 - 마이그레이션은 PostgreSQL 컨테이너 초기화 스크립트로 처음 한 번만 실행한다. 운영 전에 마이그레이션 도구를 붙인다.
 - 마이그레이션이 아직 운영 DB에 적용된 적이 없어 001_init.sql을 직접 고쳐 왔다. 첫 배포 후에는 새 파일로만 바꾼다.
 - 봇 답장은 발송 큐를 거치지 않고 바로 보낸다(대화형이라 양이 적다). 사용자가 많아지면 같은 속도 제한을 건다.
-- 실제 공공 API 연결, 관리 페이지, GHCR 푸시·배포는 다음 작업.
+- 실제 공공 API 연결, GHCR 푸시·배포는 다음 작업.

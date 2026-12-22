@@ -195,7 +195,7 @@ func TestShutdownLosesNothing(t *testing.T) {
 	stop() // 발송 큐에 아직 남은 작업이 있는 상태에서 종료
 
 	ctx := context.Background()
-	lag, pending, err := redis.Backlog(ctx, f.rdb, SendStream, group)
+	lag, pending, err := redis.Backlog(ctx, f.rdb, SendStream, Group)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +307,14 @@ func TestBlockedAndDeadLetter(t *testing.T) {
 	}
 	if len(f.tg.Messages()) != 0 {
 		t.Fatal("nothing should have been delivered")
+	}
+	// 403은 발송 기록에 결과 blocked, 지연 없음, 남은 정류장과 함께 남는다(관리 페이지 발송 기록).
+	if n := f.count(t, `SELECT count(*) FROM deliveries WHERE reservation_id = $1 AND result = 'blocked'
+		AND delay_ms IS NULL AND remaining_stops = 1`, blocked.ID); n != 1 {
+		t.Fatalf("blocked delivery rows = %d, want 1", n)
+	}
+	if n := f.rdb.ZCard(ctx, EnginesKey).Val(); n != 1 {
+		t.Fatalf("engine heartbeats = %d, want 1", n)
 	}
 }
 

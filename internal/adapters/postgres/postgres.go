@@ -213,11 +213,28 @@ WHERE active AND user_id = (SELECT id FROM users WHERE chat_id = $1)`, chatID)
 	return tag.RowsAffected(), err
 }
 
+// Delivery는 발송 기록 1건이다. Result는 "sent" 또는 "blocked"(텔레그램 403, 지연 없음).
+type Delivery struct {
+	ReservationID  int64
+	Date           string
+	VehicleID      string
+	SentAt         time.Time
+	Delay          time.Duration
+	Result         string
+	Attempts       int
+	RemainingStops int
+}
+
 // RecordDelivery는 발송 기록을 남긴다. 같은 (예약, 날짜, 차량)은 한 번만.
-func (s *Store) RecordDelivery(ctx context.Context, reservationID int64, date, vehicleID string, sentAt time.Time, delay time.Duration) error {
+func (s *Store) RecordDelivery(ctx context.Context, d Delivery) error {
+	var delay *int64
+	if d.Result == "sent" {
+		ms := d.Delay.Milliseconds()
+		delay = &ms
+	}
 	_, err := s.Pool.Exec(ctx, `
-INSERT INTO deliveries (reservation_id, service_date, vehicle_id, sent_at, delay_ms)
-VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-		reservationID, date, vehicleID, sentAt, delay.Milliseconds())
+INSERT INTO deliveries (reservation_id, service_date, vehicle_id, sent_at, delay_ms, result, attempts, remaining_stops)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
+		d.ReservationID, d.Date, d.VehicleID, d.SentAt, delay, d.Result, d.Attempts, d.RemainingStops)
 	return err
 }

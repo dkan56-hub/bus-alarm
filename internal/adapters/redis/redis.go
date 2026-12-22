@@ -15,6 +15,12 @@ import (
 
 type Client = goredis.Client
 type Message = goredis.XMessage
+type Z = goredis.Z
+type ZRangeArgs = goredis.ZRangeArgs
+type XAddArgs = goredis.XAddArgs
+
+// NewScript는 Lua 스크립트다(EVALSHA, 없으면 EVAL).
+func NewScript(src string) *goredis.Script { return goredis.NewScript(src) }
 
 // Nil은 키가 없을 때의 오류다.
 var Nil = goredis.Nil
