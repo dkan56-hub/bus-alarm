@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -21,6 +23,45 @@ func (m *Metrics) observeSent(d time.Duration) {
 	m.Sent.Add(1)
 	m.delaySumMs.Add(d.Milliseconds())
 	m.delayCount.Add(1)
+}
+
+// 관리 페이지가 읽는 값. 엔진이 여러 대여도 합쳐 보이도록 Redis에 둔다.
+const (
+	EnginesKey   = "engines" // ZSET: 엔진 이름 → 마지막 하트비트(unix 초)
+	StatBusCall  = "busapi_call"
+	StatBusError = "busapi_error"
+	StatCacheHit = "cache_hit"
+	statTTL      = 2 * time.Hour
+)
+
+// StatKey는 분 단위 카운터 키다(UTC 분). 관리 API가 최근 60개를 더해 "최근 1시간"을 낸다.
+func StatKey(name string, t time.Time) string {
+	return "stat:" + name + ":" + t.UTC().Format("200601021504")
+}
+
+func (e *Engine) stat(ctx context.Context, name string) {
+	k := StatKey(name, time.Now())
+	pipe := e.RDB.Pipeline()
+	pipe.Incr(ctx, k)
+	pipe.Expire(ctx, k, statTTL)
+	if _, err := pipe.Exec(ctx); err != nil {
+		slog.Warn("stat", "name", name, "err", err)
+	}
+}
+
+// heartbeat는 살아 있는 엔진 목록(EnginesKey)에 이름을 남긴다. 종료하면 지운다.
+func (e *Engine) heartbeat(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		e.RDB.ZAdd(context.WithoutCancel(ctx), EnginesKey, redis.Z{Score: float64(time.Now().Unix()), Member: e.Cfg.Consumer})
+		select {
+		case <-ctx.Done():
+			e.RDB.ZRem(context.WithoutCancel(ctx), EnginesKey, e.Cfg.Consumer)
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // MetricsHandler는 /metrics 응답이다.
@@ -46,7 +87,7 @@ func (e *Engine) MetricsHandler() http.Handler {
 		fmt.Fprintf(w, "# HELP busalarm_queue_lag Entries not yet read by the engine group.\n# TYPE busalarm_queue_lag gauge\n")
 		fmt.Fprintf(w, "# HELP busalarm_queue_pending Entries read but not acknowledged.\n# TYPE busalarm_queue_pending gauge\n")
 		for _, s := range []string{PollStream, SendStream} {
-			lag, pending, err := redis.Backlog(r.Context(), e.RDB, s, group)
+			lag, pending, err := redis.Backlog(r.Context(), e.RDB, s, Group)
 			if err != nil {
 				continue
 			}

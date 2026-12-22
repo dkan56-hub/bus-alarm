@@ -22,12 +22,13 @@ func (e *Engine) judge(ctx context.Context, job PollJob, arrivals []domain.Arriv
 			res, err := redis.EnqueueOnce(ctx, e.RDB, domain.SentKey(r.ID, job.Date, a.VehicleID),
 				"daily:"+strconv.FormatInt(r.ID, 10)+":"+job.Date, e.Cfg.MaxPerDay, sentTTL, SendStream, streamMax,
 				map[string]string{
-					"reservationId": strconv.FormatInt(r.ID, 10),
-					"chatId":        strconv.FormatInt(r.ChatID, 10),
-					"date":          job.Date,
-					"vehicleId":     a.VehicleID,
-					"text":          domain.Message(a.RouteNo, r.StopName, a.RemainingStops),
-					"detectedAt":    now,
+					"reservationId":  strconv.FormatInt(r.ID, 10),
+					"chatId":         strconv.FormatInt(r.ChatID, 10),
+					"date":           job.Date,
+					"vehicleId":      a.VehicleID,
+					"remainingStops": strconv.Itoa(a.RemainingStops),
+					"text":           domain.Message(a.RouteNo, r.StopName, a.RemainingStops),
+					"detectedAt":     now,
 				})
 			if err != nil {
 				return err

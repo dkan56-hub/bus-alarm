@@ -21,9 +21,11 @@ const (
 	PollStream = "poll"
 	SendStream = "send"
 	DLQStream  = "send:dlq"
-	group      = "engine"
+	Group      = "engine"
 	streamMax  = 100_000
 	sentTTL    = 24 * time.Hour
+	// HeartbeatEvery 간격으로 EnginesKey에 남긴다. 관리 API는 3배 넘게 소식 없는 엔진을 빼고 센다.
+	HeartbeatEvery = 10 * time.Second
 )
 
 type Config struct {
@@ -69,7 +71,7 @@ func New(cfg Config, rdb *redis.Client, store *postgres.Store, bus *busapi.Clien
 
 func (e *Engine) consumer(stream string, workers int, h func(context.Context, redis.Message) error) *redis.Consumer {
 	return &redis.Consumer{
-		RDB: e.RDB, Stream: stream, Group: group, Name: e.Cfg.Consumer,
+		RDB: e.RDB, Stream: stream, Group: Group, Name: e.Cfg.Consumer,
 		Workers: workers, ClaimIdle: e.Cfg.ClaimIdle, Handle: h,
 	}
 }
@@ -89,6 +91,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	sendDone := make(chan error, 1)
 	go func() { sendDone <- send.Run(sendCtx) }()
 
+	go e.heartbeat(ctx, HeartbeatEvery)
 	schedDone := make(chan struct{})
 	go func() { defer close(schedDone); e.scheduleLoop(ctx) }()
 	pollErr := poll.Run(ctx) // ctx 취소 후 남은 조회까지 끝내고 돌아온다

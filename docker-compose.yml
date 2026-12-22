@@ -47,6 +47,15 @@ services:
     environment:
       <<: *app-env
       TELEGRAM_UPDATES: polling   # 봇 업데이트를 long polling으로 받는다(공개 URL 불필요). api는 1대만.
+      # 관리 페이지(http://localhost:8080/admin/). 로컬은 로그인 생략, 그 밖은 GitHub OAuth(README).
+      APP_ENV: ${APP_ENV:-local}
+      ADMIN_DEV_NOAUTH: ${ADMIN_DEV_NOAUTH:-}
+      ADMIN_STATIC_DIR: /admin-static
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:8080}
+      ADMIN_GITHUB_ALLOW: ${ADMIN_GITHUB_ALLOW:-}
+      ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
     ports: ["8080:8080"]
 
   engine:

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dkan56-hub/bus-alarm/internal/adapters/postgres"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/telegram"
 )
@@ -18,6 +19,16 @@ func (e *Engine) handleSend(ctx context.Context, m redis.Message) error {
 	chat, _ := strconv.ParseInt(f("chatId"), 10, 64)
 	resID, _ := strconv.ParseInt(f("reservationId"), 10, 64)
 	detected, _ := strconv.ParseInt(f("detectedAt"), 10, 64)
+	remaining, _ := strconv.Atoi(f("remainingStops"))
+	record := func(result string, attempts int, delay time.Duration) {
+		err := e.Store.RecordDelivery(ctx, postgres.Delivery{
+			ReservationID: resID, Date: f("date"), VehicleID: f("vehicleId"), SentAt: time.Now(),
+			Delay: delay, Result: result, Attempts: attempts, RemainingStops: remaining,
+		})
+		if err != nil {
+			slog.Error("send: record delivery", "reservation", resID, "err", err) // 알림은 이미 처리됐다
+		}
+	}
 
 	var err error
 	backoff := e.Cfg.RetryBase
@@ -29,12 +40,9 @@ func (e *Engine) handleSend(ctx context.Context, m redis.Message) error {
 		err = e.TG.Send(cctx, chat, f("text"))
 		cancel()
 		if err == nil {
-			sentAt := time.Now()
-			delay := sentAt.Sub(time.UnixMilli(detected))
+			delay := time.Since(time.UnixMilli(detected))
 			e.Metrics.observeSent(delay)
-			if err := e.Store.RecordDelivery(ctx, resID, f("date"), f("vehicleId"), sentAt, delay); err != nil {
-				slog.Error("send: record delivery", "reservation", resID, "err", err) // 알림은 이미 나갔다
-			}
+			record("sent", attempt, delay)
 			return nil
 		}
 		if errors.Is(err, telegram.ErrBlocked) {
@@ -43,6 +51,7 @@ func (e *Engine) handleSend(ctx context.Context, m redis.Message) error {
 				return perr
 			}
 			e.Metrics.Blocked.Add(1)
+			record("blocked", attempt, 0)
 			slog.Warn("send: blocked by user, reservations paused", "chat", chat, "paused", n)
 			return nil
 		}
@@ -58,7 +67,7 @@ func (e *Engine) handleSend(ctx context.Context, m redis.Message) error {
 		}
 	}
 	e.Metrics.DeadLettered.Add(1)
-	values := map[string]any{"error": err.Error(), "sourceId": m.ID}
+	values := map[string]any{"error": err.Error(), "sourceId": m.ID, "attempts": e.Cfg.SendAttempts}
 	for k, v := range m.Values {
 		values[k] = v
 	}
