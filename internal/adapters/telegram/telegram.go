@@ -37,7 +37,8 @@ type Update struct {
 }
 
 type Message struct {
-	Chat struct {
+	MessageID int64 `json:"message_id"`
+	Chat      struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
 	Text string `json:"text"`
@@ -48,7 +49,8 @@ type CallbackQuery struct {
 	From struct {
 		ID int64 `json:"id"`
 	} `json:"from"`
-	Data string `json:"data"`
+	Data    string   `json:"data"`
+	Message *Message `json:"message,omitempty"` // 버튼이 달린 메시지
 }
 
 // Button은 인라인 버튼이다. 누르면 Data가 CallbackQuery로 돌아온다(최대 64바이트).
@@ -111,6 +113,13 @@ func (c *Client) SendButtons(ctx context.Context, chatID int64, text string, row
 		in["reply_markup"] = map[string]any{"inline_keyboard": rows}
 	}
 	return c.call(ctx, "sendMessage", in, nil)
+}
+
+// EditButtons는 이미 보낸 메시지의 인라인 버튼만 바꾼다(글은 그대로).
+func (c *Client) EditButtons(ctx context.Context, chatID, messageID int64, rows [][]Button) error {
+	return c.call(ctx, "editMessageReplyMarkup", map[string]any{
+		"chat_id": chatID, "message_id": messageID, "reply_markup": map[string]any{"inline_keyboard": rows},
+	}, nil)
 }
 
 // AnswerCallback은 버튼 누름을 받았다고 알린다(텔레그램 앱의 로딩 표시를 멈춘다).
