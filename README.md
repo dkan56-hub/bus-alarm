@@ -216,6 +216,7 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
     | `STAGING_TEST_CHAT_ID` | Environment `staging` | 8번 테스트 계정 채팅 id |
 
     이미지 받기(GHCR)는 워크플로의 `GITHUB_TOKEN`으로 배포 때만 로그인한다(따로 토큰 없음).
+    마지막으로 저장소 **변수**(Settings → Secrets and variables → Actions → Variables) `DEPLOY_ENABLED=true`. 이 값이 없으면 main 병합 때 검사(ci)만 돌고 이미지 푸시·배포는 건너뛴다.
 13. **주 1회 스냅숏**: Lightsail 인스턴스 → 스냅숏 → 자동 스냅숏 켜기(매일만 있음, 7개 보관) 또는 매주 수동. 디스크 전체 복구용이고 DB는 7번 버킷 백업이 기준이다.
 
 ### 첫 배포
