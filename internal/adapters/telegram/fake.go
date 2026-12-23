@@ -25,7 +25,8 @@ type Sent struct {
 //	POST /bot<token>/sendMessage         기록만 한다. Blocked 채팅은 403, FailNext만큼은 500
 //	POST /bot<token>/editMessageReplyMarkup  버튼 바꿈도 한 건으로 기록한다(EditOf)
 //	POST /bot<token>/getUpdates          쌓인 업데이트를 돌려준다(없으면 timeout까지 기다림)
-//	POST /bot<token>/answerCallbackQuery, setWebhook, deleteWebhook   성공만 돌려준다
+//	POST /bot<token>/answerCallbackQuery, deleteWebhook   성공만 돌려준다
+//	POST /bot<token>/setWebhook, getWebhookInfo  등록한 웹훅 주소를 기억해 돌려준다(배포 점검 deploy/check.sh)
 //	GET  /messages                       받은 메시지 목록
 //	POST /updates                        사용자 입력 넣기: {"message":{"chat":{"id":1},"text":"/start"}}
 //	                                     또는 {"callback_query":{"id":"x","from":{"id":1},"data":"stop:ST100"}}
@@ -38,6 +39,7 @@ type Fake struct {
 	FailNext int
 	Delay    time.Duration // sendMessage 응답 지연(종료 시 처리 중 작업을 만들 때 씀)
 	Log      bool          // 받은 메시지를 표준 로그에 남긴다(docker compose 확인용)
+	webhook  string
 }
 
 func (f *Fake) Messages() []Sent {
@@ -81,8 +83,21 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.editMarkup(w, r)
 	case "getUpdates":
 		f.getUpdates(w, r)
-	case "answerCallbackQuery", "setWebhook", "deleteWebhook":
+	case "answerCallbackQuery", "deleteWebhook":
 		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	case "setWebhook":
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		f.mu.Lock()
+		f.webhook = in.URL
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	case "getWebhookInfo":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"url": f.webhook, "pending_update_count": 0}})
 	default:
 		http.NotFound(w, r)
 	}

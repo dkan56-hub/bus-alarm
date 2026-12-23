@@ -1,0 +1,27 @@
+# 외부 입구: Caddy 하나(80·443, 인증서 자동). 도메인별로 운영·스테이징 api에 넘긴다.
+#   docker compose -p busalarm-edge -f deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PROD_SITE: ${PROD_SITE:?}
+      STAGING_SITE: ${STAGING_SITE:?}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    deploy: { resources: { limits: { memory: 64m } } }
+
+networks:
+  edge:
+    name: busalarm-edge
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,10 +1,9 @@
 # PR 검사: 형식·정적 검사, 단위 테스트, 통합 테스트(Testcontainers), 관리 페이지 화면 검사, 두 실행 단위 이미지 빌드.
-# GHCR 푸시·배포는 이 파일에 넣지 않는다.
+# main 병합 후에는 deploy.yml이 이 파일을 불러(workflow_call) 같은 검사를 통과해야 이미지를 올린다.
 name: ci
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
