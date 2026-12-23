@@ -200,6 +200,7 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
 4. **Lightsail 방화벽**(인스턴스 → 네트워킹): 22·80·443 TCP, 443 UDP만. (SSH는 가능하면 내 IP로 제한)
 5. **도메인 DNS A 레코드 2개** → 고정 IP. 예: `bus.<도메인>`(운영), `staging.bus.<도메인>`(스테이징).
 6. **서버 첫 설치**: 배포 전용 SSH 키를 로컬에서 만든다(`ssh-keygen -t ed25519 -f bus-alarm-deploy -C deploy`). 서버에 `deploy/server-setup.sh`를 올려 `sudo bash server-setup.sh "$(cat bus-alarm-deploy.pub)"`.
+   이어서 서버에서 서울 버스 API가 열리는지 시험한다(국내 기관 API가 해외 클라우드 IP를 막는 사례, ADR 확인 항목): `curl -s -o /dev/null -w "%{http_code}\n" "http://ws.bus.go.kr/api/rest/stationinfo/getStationByUid?serviceKey=<키>&arsId=22173"`가 200이 아니거나 시간 초과면 운영 배포 전에 알린다(업체를 네이버 클라우드로 바꾸는 결정).
 7. **Lightsail 버킷**(서울) 만들고 액세스 키 발급 → `/srv/bus-alarm/backup.env`.
 8. **스테이징 봇**: BotFather `/newbot`으로 운영 봇과 다른 봇을 만든다. 테스트에 쓸 텔레그램 계정으로 스테이징 봇에 `/start`를 한 번 보내고, 그 계정의 채팅 id를 확인한다(@userinfobot 등).
 9. **관리 페이지 GitHub OAuth 앱 2개**(운영·스테이징, 콜백 `<PUBLIC_URL>/admin/auth/callback`). 위 「GitHub 로그인 설정」 참고.
