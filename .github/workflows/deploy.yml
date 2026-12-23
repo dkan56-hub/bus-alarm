@@ -1,6 +1,6 @@
-# main 병합 → 검사(ci) → 이미지 GHCR 푸시 → 스테이징 배포·① 점검·② 시나리오 → (승인) 운영 배포·① 점검.
-# 서버 한 대(/srv/bus-alarm/{staging,production})에 SSH로 들어가 deploy/deploy.sh를 부른다.
-# 운영 job은 GitHub Environment "production"(필수 승인자)에 묶여 있고 스테이징 job이 성공해야만 시작한다.
+# main 병합 → 검사(ci) → 이미지 GHCR 푸시 → 스테이징 배포·① 점검·② 시나리오. 여기서 멈춘다.
+# 이 실행이 성공(초록)이면 그 커밋의 이미지가 "스테이징 통과"다. 운영은 production.yml을 손으로 실행한다.
+# 서버(/srv/bus-alarm/staging)에 SSH로 들어가 deploy/deploy.sh를 부른다.
 # 필요한 secrets와 서버 준비: README「서버 배포」. 저장소 변수 DEPLOY_ENABLED=true 전에는 ci만 돈다(서버 준비 전).
 name: deploy
 on:
@@ -58,8 +58,7 @@ jobs:
       DIR: /srv/bus-alarm/staging
     steps:
       - uses: actions/checkout@v7
-      - &ssh-setup
-        name: SSH 준비
+      - name: SSH 준비
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
@@ -70,8 +69,7 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host srv\n  HostName %s\n  User %s\n  ServerAliveInterval 30\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
-      - &upload
-        name: 배포 파일 올리기, GHCR 로그인
+      - name: 배포 파일 올리기, GHCR 로그인
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -79,11 +77,9 @@ jobs:
           echo "$GHCR_TOKEN" | ssh srv docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: 입구(Caddy)가 없으면 띄우기
         run: ssh srv "docker compose -p busalarm-edge -f $DIR/deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d --no-recreate"
-      - &deploy
-        name: 배포(마이그레이션 포함)
+      - name: 배포(마이그레이션 포함)
         run: ssh srv "$DIR/deploy/deploy.sh $DIR/app.env $TAG"
-      - &check
-        name: ① 배포 점검
+      - name: ① 배포 점검
         run: |
           set -o pipefail
           ssh srv "$DIR/deploy/check.sh $DIR/app.env" | tee check.txt
@@ -93,38 +89,16 @@ jobs:
         run: |
           set -o pipefail
           ssh srv "$DIR/deploy/scenario.sh $DIR/app.env $CHAT" | tee scenario.txt
-      - &summary
-        name: 결과 요약(승인 화면에 보임)
+      - name: 결과 요약(실행 화면 Summary)
         if: always()
         run: |
           {
-            echo "### ${{ github.job }} · \`$TAG\`"
+            echo "### 스테이징 · \`$TAG\`"
             for f in check.txt scenario.txt; do
               [ -f "$f" ] && { echo; echo '```'; cat "$f"; echo '```'; }
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      - &logout
-        name: GHCR 로그아웃
+      - name: GHCR 로그아웃
         if: always()
         run: ssh srv docker logout ghcr.io || true
 
-  production:
-    needs: staging
-    runs-on: ubuntu-latest
-    environment: production
-    concurrency: { group: deploy-production, cancel-in-progress: false }
-    permissions:
-      contents: read
-      packages: read
-    env:
-      DIR: /srv/bus-alarm/production
-    steps:
-      - uses: actions/checkout@v7
-      - *ssh-setup
-      - *upload
-      - *deploy
-      - name: 입구(Caddy) 설정 반영
-        run: ssh srv "docker compose -p busalarm-edge -f $DIR/deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d"
-      - *check
-      - *summary
-      - *logout

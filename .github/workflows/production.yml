@@ -1,0 +1,87 @@
+# 운영 배포(수동): Actions → production → Run workflow. 승인 = 이 버튼을 누르는 것.
+# 이미지 태그(커밋 SHA)를 비우면 스테이징을 가장 최근에 통과한 태그를 쓴다. 입력한 태그가 스테이징 ①② 를
+# 통과하지 않았으면(deploy 실행의 staging job이 성공한 기록이 없으면) 배포하지 않고 멈춘다.
+# environment: production은 secrets를 운영용으로 나누려는 것이고 필수 승인자는 두지 않는다(무료 플랜).
+name: production
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 이미지 태그(커밋 SHA, 앞 7자 이상). 비우면 스테이징을 가장 최근에 통과한 태그
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+  actions: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  production:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      DIR: /srv/bus-alarm/production
+      WANT: ${{ inputs.tag }}
+    steps:
+      - name: 스테이징 통과 확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [ -z "$WANT" ] || [[ "$WANT" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::잘못된 태그: $WANT"; exit 1; }
+          # main의 deploy 실행 중 staging job(배포·① 점검·② 시나리오)이 성공한 것을 최근 순으로 찾는다.
+          # 실행 전체가 성공이어도 DEPLOY_ENABLED 전에는 staging job이 건너뛰어지므로 job 결과를 본다.
+          tag="" run=""
+          while read -r id sha; do
+            [ -z "$WANT" ] || [[ "$sha" == "$WANT"* ]] || continue
+            ok=$(gh run view "$id" --json jobs -q '.jobs[] | select(.name == "staging" and .conclusion == "success") | .name')
+            if [ -n "$ok" ]; then tag=$sha run=$id; break; fi
+          done < <(gh run list --workflow deploy.yml --branch main --status success -L 100 \
+                     --json databaseId,headSha -q '.[] | "\(.databaseId) \(.headSha)"')
+          if [ -z "$tag" ]; then
+            echo "::error::스테이징 점검·시나리오를 통과한 기록이 없는 태그입니다: ${WANT:-(최근 통과 없음)}"
+            exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          echo "스테이징 통과: $tag ($url)"
+          printf '### 운영 · %s\n\n스테이징 통과 기록: %s\n' "\`$tag\`" "$url" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v7
+        with: { ref: "${{ env.TAG }}" }
+      - name: SSH 준비
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host srv\n  HostName %s\n  User %s\n  ServerAliveInterval 30\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+      - name: 배포 파일 올리기(그 커밋 그대로), GHCR 로그인
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar czf - deploy migrations | ssh srv "mkdir -p $DIR && tar xzf - -C $DIR"
+          echo "$GHCR_TOKEN" | ssh srv docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: 배포(마이그레이션 포함)
+        run: ssh srv "$DIR/deploy/deploy.sh $DIR/app.env $TAG"
+      - name: 입구(Caddy) 설정 반영
+        run: ssh srv "docker compose -p busalarm-edge -f $DIR/deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d"
+      - name: ① 배포 점검
+        run: |
+          set -o pipefail
+          ssh srv "$DIR/deploy/check.sh $DIR/app.env" | tee check.txt
+      - name: 결과 요약
+        if: always()
+        run: |
+          [ -f check.txt ] && { echo; echo '```'; cat check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: GHCR 로그아웃
+        if: always()
+        run: ssh srv docker logout ghcr.io || true

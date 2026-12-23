@@ -166,7 +166,10 @@ docker compose exec -T postgres psql -U busalarm -d busalarm -c \
 ```
 main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, 태그=커밋 SHA)
           ─▶ 스테이징 배포(마이그레이션) ─▶ ① 배포 점검 ─▶ ② 시나리오 테스트
-          ─▶ [운영 승인 대기: 승인 화면에 ①② 결과] ─▶ 운영 배포 ─▶ ① 배포 점검
+          (여기서 멈춤. 실행이 초록이면 그 커밋 SHA가 "스테이징 통과" 태그)
+
+오너가 Actions → production → Run workflow (= 운영 승인)
+          ─▶ 태그가 스테이징 ①②를 통과했는지 확인(아니면 거부) ─▶ 운영 배포 ─▶ ① 배포 점검
 ```
 
 | 파일 | 하는 일 |
@@ -179,7 +182,9 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
 | `deploy/backup.sh <backup.env>` | 매일 pg_dump → gzip → 버킷 `daily/`(7일), 일요일분은 `weekly/`(4주) |
 | `deploy/server-setup.sh` | 서버 첫 설치(Docker, 방화벽, 스왑, 배포 사용자, 디렉터리, 백업 cron) |
 | `deploy/local-test.sh` | 서버 없이 로컬에서 운영·스테이징·Caddy를 함께 띄워 ①②를 돌림 |
-| `.github/workflows/deploy.yml`, `rollback.yml` | 배포 파이프라인, 수동 되돌리기 |
+| `.github/workflows/deploy.yml` | main 병합 → 검사 → 이미지 → 스테이징 배포·①·② (자동) |
+| `.github/workflows/production.yml` | 운영 배포(수동 버튼). 스테이징 통과한 태그만 받는다 |
+| `.github/workflows/rollback.yml` | 이전 태그로 되돌리기(수동) |
 
 서버 디렉터리:
 
@@ -205,7 +210,7 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
 8. **스테이징 봇**: BotFather `/newbot`으로 운영 봇과 다른 봇을 만든다. 테스트에 쓸 텔레그램 계정으로 스테이징 봇에 `/start`를 한 번 보내고, 그 계정의 채팅 id를 확인한다(@userinfobot 등).
 9. **관리 페이지 GitHub OAuth 앱 2개**(운영·스테이징, 콜백 `<PUBLIC_URL>/admin/auth/callback`). 위 「GitHub 로그인 설정」 참고.
 10. **서버 환경 파일**: `deploy/edge.env.example` → `/srv/bus-alarm/edge.env`, `deploy/app.env.example` → `/srv/bus-alarm/{production,staging}/app.env`. 값은 서버에서 직접 넣는다(`openssl rand -hex 24` 등). `chmod 600`.
-11. **GitHub Environments**(Settings → Environments): `staging`(보호 규칙 없음), `production`(Required reviewers = 본인, 배포 브랜치 `main`만). 비공개 저장소에서 Required reviewers는 GitHub Pro 이상에서만 된다. 무료 플랜이면 Pro로 올리거나 운영 job을 수동 실행으로 바꿔야 한다(결정 필요).
+11. **GitHub Environments**(Settings → Environments → New environment): `staging`, `production` 두 개를 만든다. 보호 규칙(Required reviewers)은 두지 않는다(무료 플랜). 운영 승인은 production 워크플로를 손으로 실행하는 것으로 한다. Environment는 secrets를 환경별로 나누는 데만 쓴다.
 12. **GitHub secrets**(값은 GitHub에만):
 
     | 이름 | 위치 | 값 |
@@ -223,14 +228,14 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
 ### 첫 배포
 
 1. 위 1~12를 마친 뒤 `main`에 병합(또는 Actions → deploy → 최근 실행 Re-run)한다.
-2. `staging` job: Caddy가 없으면 띄우고 → 스테이징 배포 → ① → ②(약 3분). 테스트 계정에 스테이징 봇의 대화와 알림 1건이 온다.
-3. `production` job이 승인 대기로 멈춘다. 실행 화면 요약에서 ①② 결과를 보고 **Review deployments → Approve**.
-4. 운영 배포 → Caddy 설정 반영 → ①. 처음에는 서울 API 정류소 동기화가 30초 남짓 걸린다(`docker logs busalarm-engine-1`).
+2. **deploy** 실행의 `staging` job: Caddy가 없으면 띄우고 → 스테이징 배포 → ① → ②(약 3분). 테스트 계정에 스테이징 봇의 대화와 알림 1건이 온다. 실행 화면 요약(Summary)에 ①② 결과가 나온다. 여기서 끝난다.
+3. **운영 배포 버튼**: GitHub 저장소 → **Actions** 탭 → 왼쪽 목록 **production** → 오른쪽 **Run workflow** → Branch `main` 그대로, `tag`는 비워 두면 스테이징을 가장 최근에 통과한 커밋 → 초록 **Run workflow**. 특정 커밋을 올리려면 `tag`에 커밋 SHA(앞 7자 이상)를 넣는다. 휴대폰 GitHub 앱에서도 같은 메뉴로 실행된다.
+4. production 실행은 먼저 그 태그가 deploy 실행의 `staging` job(①②)을 통과했는지 찾는다. 기록이 없으면 "스테이징 점검·시나리오를 통과한 기록이 없는 태그"로 멈추고 아무것도 바꾸지 않는다. 통과했으면 그 커밋의 `deploy/`·`migrations/`로 운영 배포 → Caddy 설정 반영 → ①. 요약에 통과 기록 링크와 ① 결과가 나온다. 처음에는 서울 API 정류소 동기화가 30초 남짓 걸린다(`docker logs busalarm-engine-1`).
 5. 운영 봇에 `/start`로 확인한다. 백업은 다음 날 04:30(KST)부터 돈다. 바로 확인하려면 서버에서 `/srv/bus-alarm/production/deploy/backup.sh /srv/bus-alarm/backup.env`.
 
 ### 되돌리기
 
-Actions → **rollback** → Run workflow: 환경(production/staging)과 이미지 태그(커밋 SHA, 비우면 직전에 올린 태그). 운영은 같은 승인을 거친다. 이전 이미지로 컨테이너를 바꾸고 ①을 돈다. 올렸던 태그 기록: 서버의 `/srv/bus-alarm/<환경>/app.env.tags`.
+Actions → **rollback** → Run workflow: 환경(production/staging)과 이미지 태그(커밋 SHA, 비우면 직전에 올린 태그). 스테이징 통과 확인은 하지 않는다(이미 운영에 올렸던 태그로 급히 돌아가는 용도). 이전 이미지로 컨테이너를 바꾸고 ①을 돈다. 올렸던 태그 기록: 서버의 `/srv/bus-alarm/<환경>/app.env.tags`.
 
 마이그레이션은 되돌리지 않는다. 스키마는 추가만 하는 방향(새 열은 NULL 허용·기본값)으로 바꿔 이전 이미지가 새 스키마에서도 돌게 한다. 이미 적용된 `migrations/` 파일은 고치지 않고 새 파일을 더한다.
 
