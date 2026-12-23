@@ -40,8 +40,8 @@ check "관리 API 무인증" "$a" [ "$a" = 401 ]
 w=$(code -X POST -d '{}' "$url/telegram/webhook")
 check "웹훅 비밀 헤더 없이" "$w" [ "$w" = 401 ]
 
-# 가짜 텔레그램은 컨테이너 안 주소라 호스트에서는 FAKE_TELEGRAM_URL로 부른다. 토큰이 든 주소는 출력하지 않는다.
-info=$(curl -s "${FAKE_TELEGRAM_URL:-$TELEGRAM_API_URL}/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo" | sed 's#\\/#/#g')
+# 가짜 텔레그램은 컨테이너 안 주소라 호스트에서는 FAKE_TELEGRAM_URL로 부른다. 서버 app.env에는 둘 다 없어 실제 API를 쓴다. 토큰이 든 주소는 출력하지 않는다.
+info=$(curl -s "${FAKE_TELEGRAM_URL:-${TELEGRAM_API_URL:-https://api.telegram.org}}/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo" | sed 's#\\/#/#g')
 want="$PUBLIC_URL/telegram/webhook"
 hook_err=$(printf '%s' "$info" | grep -o '"last_error_message":"[^"]*"' || true)
 check "텔레그램 웹훅 등록" "${hook_err:-오류 없음}" grep -q "\"url\":\"$want\"" <<<"$info"
