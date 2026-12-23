@@ -1,0 +1,119 @@
+# 서버용 앱 스택. 운영과 스테이징이 이 파일 하나를 쓰고, 환경 파일(app.env)로 나뉜다.
+#   운영:     COMPOSE_PROJECT_NAME=busalarm          (공공 버스 API: seoul)
+#   스테이징: COMPOSE_PROJECT_NAME=busalarm-staging  (COMPOSE_PROFILES=fakebus, 가짜 버스 API)
+# 배포는 deploy/deploy.sh <app.env> <이미지 태그>. 같은 IMAGE_TAG를 스테이징 → 운영 순서로 올린다.
+# 프로젝트 이름이 달라 컨테이너·볼륨·내부 네트워크가 따로 생긴다. api만 Caddy 네트워크(busalarm-edge)에
+# "<프로젝트>-api" 이름으로 붙는다. DB·Redis·엔진은 외부에 열지 않는다.
+# 메모리 상한: 한 벌 약 0.75GB(+가짜 서버), 두 벌 + Caddy가 2GB 서버에 들어가게 잡았다(실사용은 훨씬 적다).
+x-app: &app
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  environment: &app-env
+    DATABASE_URL: postgres://busalarm:${POSTGRES_PASSWORD:?}@postgres:5432/busalarm?sslmode=disable
+    REDIS_ADDR: redis:6379
+    TELEGRAM_API_URL: ${TELEGRAM_API_URL:-https://api.telegram.org}
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?}
+    BUS_API_MODE: ${BUS_API_MODE:?}
+    BUS_API_URL: http://fakebus:8080
+    BUS_API_KEY: ${BUS_API_KEY:-}
+    BUS_SYNC_DAILY_CALLS: ${BUS_SYNC_DAILY_CALLS:-900}
+    BUS_API_DAILY_LIMIT: ${BUS_API_DAILY_LIMIT:-1000}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: busalarm
+      POSTGRES_USER: busalarm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "busalarm", "-d", "busalarm"]
+      interval: 5s
+      retries: 30
+    deploy: { resources: { limits: { memory: 256m } } }
+
+  # 마이그레이션(한 번 실행하고 끝남): deploy.sh가 앱을 올리기 전에 docker compose run --rm migrate.
+  migrate:
+    image: postgres:17-alpine
+    profiles: [tools]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGUSER: busalarm
+      PGDATABASE: busalarm
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_USER: busalarm   # 002_seed.sh가 쓴다
+      POSTGRES_DB: busalarm
+      BUS_API_MODE: ${BUS_API_MODE:?}
+    volumes:
+      - ../migrations:/migrations:ro
+      - ./migrate.sh:/migrate.sh:ro
+    entrypoint: ["sh", "/migrate.sh"]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    # 멱등 키(같은 차량 1회)가 재시작에도 남게 AOF로 저장한다.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 30
+    deploy: { resources: { limits: { memory: 64m } } }
+
+  api:
+    <<: *app
+    image: ${IMAGE_REPO:?}-api:${IMAGE_TAG:?}
+    environment:
+      <<: *app-env
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?}
+      TELEGRAM_UPDATES: webhook
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?}
+      TELEGRAM_WEBHOOK_URL: ${PUBLIC_URL:?}/telegram/webhook
+      APP_ENV: ${APP_ENV:?}
+      ADMIN_STATIC_DIR: /admin-static
+      ADMIN_BASE_URL: ${PUBLIC_URL:?}
+      ADMIN_GITHUB_ALLOW: ${ADMIN_GITHUB_ALLOW:?}
+      ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:?}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?}
+    networks:
+      default: {}
+      edge: { aliases: ["${COMPOSE_PROJECT_NAME:?}-api"] }
+    deploy: { resources: { limits: { memory: 128m } } }
+
+  engine:
+    <<: *app
+    image: ${IMAGE_REPO:?}-engine:${IMAGE_TAG:?}
+    deploy: { replicas: 2, resources: { limits: { memory: 128m } } }
+
+  # 스테이징의 가짜 공공 버스 API. 시나리오 테스트가 서버 안(127.0.0.1)에서 도착 정보를 바꾼다.
+  fakebus:
+    image: ${IMAGE_REPO:?}-fakes:${IMAGE_TAG:?}
+    profiles: [fakebus]
+    restart: unless-stopped
+    environment: { FAKE: bus }
+    ports: ["${FAKEBUS_PORT:-127.0.0.1:18081}:8080"]
+    deploy: { resources: { limits: { memory: 32m } } }
+
+  # 로컬 검증용 가짜 텔레그램(deploy/local-test.sh). 서버에서는 켜지 않는다.
+  faketelegram:
+    image: ${IMAGE_REPO:?}-fakes:${IMAGE_TAG:?}
+    profiles: [faketelegram]
+    environment: { FAKE: telegram }
+    ports: ["${FAKETELEGRAM_PORT:-127.0.0.1:18082}:8080"]
+
+networks:
+  edge:
+    external: true
+    name: busalarm-edge
+
+volumes:
+  pgdata:
+  redisdata:

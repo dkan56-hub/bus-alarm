@@ -1,0 +1,129 @@
+# main 병합 → 검사(ci) → 이미지 GHCR 푸시 → 스테이징 배포·① 점검·② 시나리오 → (승인) 운영 배포·① 점검.
+# 서버 한 대(/srv/bus-alarm/{staging,production})에 SSH로 들어가 deploy/deploy.sh를 부른다.
+# 운영 job은 GitHub Environment "production"(필수 승인자)에 묶여 있고 스테이징 job이 성공해야만 시작한다.
+# 필요한 secrets와 서버 준비: README「서버 배포」.
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.sha }}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        app: [api, engine, fakes]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: repo
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: APP=${{ matrix.app }}
+          push: true
+          tags: ${{ steps.repo.outputs.name }}-${{ matrix.app }}:${{ env.TAG }}
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+
+  staging:
+    needs: image
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency: { group: deploy-staging, cancel-in-progress: false }
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIR: /srv/bus-alarm/staging
+    steps:
+      - uses: actions/checkout@v7
+      - &ssh-setup
+        name: SSH 준비
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host srv\n  HostName %s\n  User %s\n  ServerAliveInterval 30\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+      - &upload
+        name: 배포 파일 올리기, GHCR 로그인
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar czf - deploy migrations | ssh srv "mkdir -p $DIR && tar xzf - -C $DIR"
+          echo "$GHCR_TOKEN" | ssh srv docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: 입구(Caddy)가 없으면 띄우기
+        run: ssh srv "docker compose -p busalarm-edge -f $DIR/deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d --no-recreate"
+      - &deploy
+        name: 배포(마이그레이션 포함)
+        run: ssh srv "$DIR/deploy/deploy.sh $DIR/app.env $TAG"
+      - &check
+        name: ① 배포 점검
+        run: |
+          set -o pipefail
+          ssh srv "$DIR/deploy/check.sh $DIR/app.env" | tee check.txt
+      - name: ② 시나리오 테스트
+        env:
+          CHAT: ${{ secrets.STAGING_TEST_CHAT_ID }}
+        run: |
+          set -o pipefail
+          ssh srv "$DIR/deploy/scenario.sh $DIR/app.env $CHAT" | tee scenario.txt
+      - &summary
+        name: 결과 요약(승인 화면에 보임)
+        if: always()
+        run: |
+          {
+            echo "### ${{ github.job }} · \`$TAG\`"
+            for f in check.txt scenario.txt; do
+              [ -f "$f" ] && { echo; echo '```'; cat "$f"; echo '```'; }
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - &logout
+        name: GHCR 로그아웃
+        if: always()
+        run: ssh srv docker logout ghcr.io || true
+
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: { group: deploy-production, cancel-in-progress: false }
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIR: /srv/bus-alarm/production
+    steps:
+      - uses: actions/checkout@v7
+      - *ssh-setup
+      - *upload
+      - *deploy
+      - name: 입구(Caddy) 설정 반영
+        run: ssh srv "docker compose -p busalarm-edge -f $DIR/deploy/compose.edge.yml --env-file /srv/bus-alarm/edge.env up -d"
+      - *check
+      - *summary
+      - *logout

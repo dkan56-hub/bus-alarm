@@ -1,0 +1,18 @@
+# 사이트 주소는 edge.env에서 온다. 서버: PROD_SITE=bus.example.com (https, 인증서 자동)
+# 로컬 검증: PROD_SITE=http://prod.localhost (http만, 인증서 없음)
+(app) {
+	encode gzip
+	# 내부 API는 밖에서 부르지 않는다(토큰 검사가 있어도 입구에서 막는다).
+	@internal path /internal/*
+	respond @internal 404
+}
+
+{$PROD_SITE} {
+	import app
+	reverse_proxy busalarm-api:8080
+}
+
+{$STAGING_SITE} {
+	import app
+	reverse_proxy busalarm-staging-api:8080
+}

@@ -1,0 +1,65 @@
+# 되돌리기(수동): 이전 이미지 태그로 다시 배포하고 ① 점검. Actions → rollback → Run workflow.
+# tag를 비우면 그 환경에 직전에 올렸던 태그(<app.env>.tags의 끝에서 두 번째 줄)로 간다.
+# 마이그레이션은 앞으로만 간다: 이전 이미지가 새 스키마에서도 돌아야 한다(스키마는 추가만 하는 원칙).
+name: rollback
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 되돌릴 환경
+        type: choice
+        options: [production, staging]
+        required: true
+      tag:
+        description: 이미지 태그(커밋 SHA). 비우면 직전 배포 태그
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      DIR: /srv/bus-alarm/${{ inputs.environment }}
+      TAG_INPUT: ${{ inputs.tag }}
+    steps:
+      - name: SSH 준비
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host srv\n  HostName %s\n  User %s\n  ServerAliveInterval 30\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+      - name: 태그 정하기
+        run: |
+          tag=$TAG_INPUT
+          [ -n "$tag" ] || tag=$(ssh srv "tail -n 2 $DIR/app.env.tags | head -n 1 | cut -d' ' -f2")
+          [[ "$tag" =~ ^[0-9a-f]{7,40}$ ]] || { echo "잘못된 태그: $tag"; exit 1; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "### rollback ${{ inputs.environment }} → \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: 되돌리기 배포
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | ssh srv docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ssh srv "$DIR/deploy/deploy.sh $DIR/app.env $TAG"
+      - name: ① 배포 점검
+        run: |
+          set -o pipefail
+          ssh srv "$DIR/deploy/check.sh $DIR/app.env" | tee check.txt
+          { echo '```'; cat check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: GHCR 로그아웃
+        if: always()
+        run: ssh srv docker logout ghcr.io || true
