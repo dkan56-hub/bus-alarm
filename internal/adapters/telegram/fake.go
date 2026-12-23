@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -15,12 +16,14 @@ type Sent struct {
 	ChatID  int64      `json:"chatId"`
 	Text    string     `json:"text"`
 	Buttons [][]Button `json:"buttons,omitempty"`
+	EditOf  int64      `json:"editOf,omitempty"` // editMessageReplyMarkup이면 고친 메시지 번호(Text 없음)
 	At      time.Time  `json:"at"`
 }
 
 // Fake는 텔레그램 Bot API 흉내다. 토큰은 검사하지 않는다.
 //
 //	POST /bot<token>/sendMessage         기록만 한다. Blocked 채팅은 403, FailNext만큼은 500
+//	POST /bot<token>/editMessageReplyMarkup  버튼 바꿈도 한 건으로 기록한다(EditOf)
 //	POST /bot<token>/getUpdates          쌓인 업데이트를 돌려준다(없으면 timeout까지 기다림)
 //	POST /bot<token>/answerCallbackQuery, setWebhook, deleteWebhook   성공만 돌려준다
 //	GET  /messages                       받은 메시지 목록
@@ -74,6 +77,8 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path[i+1:] {
 	case "sendMessage":
 		f.sendMessage(w, r)
+	case "editMessageReplyMarkup":
+		f.editMarkup(w, r)
 	case "getUpdates":
 		f.getUpdates(w, r)
 	case "answerCallbackQuery", "setWebhook", "deleteWebhook":
@@ -112,8 +117,31 @@ func (f *Fake) sendMessage(w http.ResponseWriter, r *http.Request) {
 		if f.Log {
 			log.Printf("telegram fake received chat=%d text=%q buttons=%v", chat, in.Text, in.ReplyMarkup.InlineKeyboard)
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+		// message_id는 받은 순번(1부터)이다.
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, len(f.sent))
 	}
+}
+
+func (f *Fake) editMarkup(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ChatID      json.Number `json:"chat_id"`
+		MessageID   int64       `json:"message_id"`
+		ReplyMarkup struct {
+			InlineKeyboard [][]Button `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	chat, _ := strconv.ParseInt(in.ChatID.String(), 10, 64)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, Sent{ChatID: chat, Buttons: in.ReplyMarkup.InlineKeyboard, EditOf: in.MessageID, At: time.Now()})
+	if f.Log {
+		log.Printf("telegram fake edited chat=%d message=%d buttons=%v", chat, in.MessageID, in.ReplyMarkup.InlineKeyboard)
+	}
+	_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 }
 
 func (f *Fake) getUpdates(w http.ResponseWriter, r *http.Request) {

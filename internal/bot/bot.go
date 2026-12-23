@@ -6,6 +6,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -78,7 +79,11 @@ func (b *Bot) Handle(ctx context.Context, u telegram.Update) error {
 		if err := b.TG.AnswerCallback(ctx, cq.ID); err != nil {
 			slog.Warn("bot: answer callback", "err", err)
 		}
-		return b.onButton(ctx, cq.From.ID, cq.Data) // 1:1 대화에서는 사용자 ID = chat_id
+		var msgID int64
+		if cq.Message != nil {
+			msgID = cq.Message.MessageID
+		}
+		return b.onButton(ctx, cq.From.ID, msgID, cq.Data) // 1:1 대화에서는 사용자 ID = chat_id
 	case u.Message != nil && u.Message.Text != "":
 		return b.onText(ctx, u.Message.Chat.ID, strings.TrimSpace(u.Message.Text))
 	}
@@ -105,6 +110,8 @@ func (b *Bot) onText(ctx context.Context, chat int64, text string) error {
 	switch c.Step {
 	case stepStop, stepPickStop:
 		return b.askStopCandidates(ctx, chat, c, text)
+	case stepRoute:
+		return b.pickRouteByText(ctx, chat, c, text)
 	case stepDaysCustom:
 		days, err := domain.ParseWeekdays(text)
 		if err != nil {
@@ -207,6 +214,141 @@ func routesPerRow(routes []string) int {
 	}
 }
 
+// 노선이 maxRouteButtons개를 넘으면 routesPerPage개씩 나눠 보이고 번호 입력을 함께 받는다.
+// 콜백 데이터는 "route:"+노선 이름(서울 노선 이름은 길어야 20바이트 남짓) 또는 "rpage:"+쪽 번호로 64바이트 제한 안이다.
+const (
+	maxRouteButtons = 12
+	routesPerPage   = 10
+)
+
+// routesAt은 정류소를 지나는 노선을 번호 자연 정렬(146 < 360 < 1100 < N13 < 강남06)로 돌려준다.
+func (b *Bot) routesAt(ctx context.Context, stopID string) ([]string, error) {
+	routes, err := b.Store.RoutesAt(ctx, stopID)
+	slices.SortFunc(routes, naturalCmp)
+	return routes, err
+}
+
+// naturalCmp는 숫자 부분을 수로 비교한다("9" < "10", "2000-1" < "2000-2").
+func naturalCmp(a, b string) int {
+	for a != "" && b != "" {
+		na, ra := leadingDigits(a)
+		nb, rb := leadingDigits(b)
+		switch {
+		case na != "" && nb != "":
+			if c := cmp.Compare(len(strings.TrimLeft(na, "0")), len(strings.TrimLeft(nb, "0"))); c != 0 {
+				return c
+			}
+			if c := strings.Compare(strings.TrimLeft(na, "0"), strings.TrimLeft(nb, "0")); c != 0 {
+				return c
+			}
+			a, b = ra, rb
+		case na != "" || nb != "": // 숫자가 글자보다 앞
+			return cmp.Compare(nb, na)
+		default:
+			x, sa := utf8.DecodeRuneInString(a)
+			y, sb := utf8.DecodeRuneInString(b)
+			if x != y {
+				return cmp.Compare(x, y)
+			}
+			a, b = a[sa:], b[sb:]
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+func leadingDigits(s string) (digits, rest string) {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+// routeButtons는 노선 버튼을 한 줄 개수에 맞춰 줄로 나눈다.
+func routeButtons(routes []string) [][]telegram.Button {
+	var rows [][]telegram.Button
+	for chunk := range slices.Chunk(routes, routesPerRow(routes)) {
+		row := make([]telegram.Button, len(chunk))
+		for i, r := range chunk {
+			row[i] = telegram.Button{Text: domain.RouteLabel(r), Data: "route:" + r}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// routePage는 노선 버튼 한 화면이다. maxRouteButtons개 이하면 모두, 넘으면 page쪽 routesPerPage개와 이전·다음 버튼.
+func routePage(routes []string, page int) [][]telegram.Button {
+	if len(routes) <= maxRouteButtons {
+		return routeButtons(routes)
+	}
+	last := (len(routes) - 1) / routesPerPage
+	page = min(max(page, 0), last)
+	rows := routeButtons(routes[page*routesPerPage : min((page+1)*routesPerPage, len(routes))])
+	var nav []telegram.Button
+	if page > 0 {
+		nav = append(nav, telegram.Button{Text: "◀ 이전", Data: "rpage:" + strconv.Itoa(page-1)})
+	}
+	nav = append(nav, telegram.Button{Text: fmt.Sprintf("%d/%d", page+1, last+1), Data: "rpage:here"})
+	if page < last {
+		nav = append(nav, telegram.Button{Text: "다음 ▶", Data: "rpage:" + strconv.Itoa(page+1)})
+	}
+	return append(rows, nav)
+}
+
+// routeNumber는 노선 이름의 번호 부분이다: "9303하남" → "9303", "강남06-1" → "강남06-1".
+func routeNumber(route string) string {
+	return strings.TrimSuffix(strings.Fields(domain.RouteLabel(route))[0], "번")
+}
+
+// matchRoutes는 입력한 버스 번호와 맞는 노선이다. 번호가 정확히 같은 노선이 있으면 그것만, 없으면 번호가 입력으로 시작하는 노선.
+func matchRoutes(routes []string, q string) []string {
+	q = strings.ToUpper(strings.ReplaceAll(strings.TrimSuffix(strings.TrimSpace(q), "번"), " ", ""))
+	if q == "" {
+		return nil
+	}
+	var exact, prefix []string
+	for _, r := range routes {
+		n := strings.ToUpper(routeNumber(r))
+		switch {
+		case r == q || n == q:
+			exact = append(exact, r)
+		case strings.HasPrefix(n, q):
+			prefix = append(prefix, r)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return prefix
+}
+
+// pickRouteByText는 버스 번호 입력이다. 하나만 맞으면 고르고, 여럿이면 후보 버튼, 없으면 다시 묻는다.
+func (b *Bot) pickRouteByText(ctx context.Context, chat int64, c *conv, q string) error {
+	routes, err := b.routesAt(ctx, c.StopID)
+	if err != nil {
+		return err
+	}
+	found := matchRoutes(routes, q)
+	switch {
+	case len(found) == 1:
+		return b.chooseRoute(ctx, chat, c, found[0])
+	case len(found) == 0:
+		return b.say(ctx, chat, fmt.Sprintf("이 정류소를 지나는 버스 중 %q 번호가 없어요. 버스 번호를 다시 보내거나 버튼에서 골라 주세요.", q))
+	}
+	text := "어느 버스인가요?"
+	if len(found) > routesPerPage {
+		found, text = found[:routesPerPage], fmt.Sprintf("맞는 버스가 많아요. 앞 %d개만 보여 드려요. 번호를 더 입력해도 돼요.", routesPerPage)
+	}
+	return b.say(ctx, chat, text, routeButtons(found)...)
+}
+
+func (b *Bot) chooseRoute(ctx context.Context, chat int64, c *conv, route string) error {
+	c.RouteNo, c.Step = route, stepDays
+	return b.saveAndSay(ctx, chat, c, domain.RouteLabel(route)+"을 골랐어요. 어느 요일에 알려 드릴까요?",
+		[]telegram.Button{{Text: "평일", Data: "days:weekdays"}, {Text: "매일", Data: "days:all"}, {Text: "직접 고르기", Data: "days:custom"}})
+}
+
 // stopLabel은 같은 이름의 정류소(길 양쪽 등)를 구분하도록 다음 정류소와 번호를 붙인다.
 func stopLabel(s postgres.Stop) string {
 	if s.Next == "" {
@@ -215,13 +357,13 @@ func stopLabel(s postgres.Stop) string {
 	return fmt.Sprintf("%s → %s 방면 (%s)", s.Name, s.Next, s.ID)
 }
 
-func (b *Bot) onButton(ctx context.Context, chat int64, data string) error {
+func (b *Bot) onButton(ctx context.Context, chat, msgID int64, data string) error {
 	kind, val, _ := strings.Cut(data, ":")
 	c, err := b.load(ctx, chat)
 	if err != nil {
 		return err
 	}
-	want := map[string]string{"stop": stepPickStop, "route": stepRoute, "days": stepDays, "stops": stepStops, "confirm": stepConfirm}[kind]
+	want := map[string]string{"stop": stepPickStop, "route": stepRoute, "rpage": stepRoute, "days": stepDays, "stops": stepStops, "confirm": stepConfirm}[kind]
 	if c == nil || c.Step != want {
 		return b.say(ctx, chat, "지난 버튼이에요. 새 예약은 /new 로 시작해요.")
 	}
@@ -234,23 +376,34 @@ func (b *Bot) onButton(ctx context.Context, chat int64, data string) error {
 		if err != nil {
 			return err
 		}
-		routes, err := b.Store.RoutesAt(ctx, stop.ID)
+		routes, err := b.routesAt(ctx, stop.ID)
 		if err != nil {
 			return err
 		}
 		if len(routes) == 0 {
 			return b.say(ctx, chat, "이 정류소를 지나는 버스 정보가 없어요. 다른 정류소를 보내 주세요.")
 		}
-		var rows [][]telegram.Button
-		for chunk := range slices.Chunk(routes, routesPerRow(routes)) {
-			row := make([]telegram.Button, len(chunk))
-			for i, r := range chunk {
-				row[i] = telegram.Button{Text: domain.RouteLabel(r), Data: "route:" + r}
-			}
-			rows = append(rows, row)
-		}
 		c.StopID, c.StopName, c.Step = stop.ID, stop.Name, stepRoute
-		return b.saveAndSay(ctx, chat, c, stop.Name+"에서 탈 버스를 골라 주세요.", rows...)
+		text := stop.Name + "에서 탈 버스를 골라 주세요."
+		if len(routes) > maxRouteButtons {
+			text = fmt.Sprintf("%s에서 탈 버스를 골라 주세요. 노선이 %d개라 %d개씩 보여 드려요.\n버스 번호를 바로 입력해도 돼요. 예: %s",
+				stop.Name, len(routes), routesPerPage, routeNumber(routes[0]))
+		}
+		return b.saveAndSay(ctx, chat, c, text, routePage(routes, 0)...)
+	case "rpage":
+		if val == "here" { // 쪽 표시 버튼. 같은 버튼으로 고치면 텔레그램이 400(message is not modified)
+			return nil
+		}
+		routes, err := b.routesAt(ctx, c.StopID)
+		if err != nil {
+			return err
+		}
+		page, _ := strconv.Atoi(val)
+		rows := routePage(routes, page)
+		if msgID == 0 { // 버튼이 달린 메시지를 모르면 새로 보낸다
+			return b.say(ctx, chat, c.StopName+"에서 탈 버스를 골라 주세요.", rows...)
+		}
+		return b.TG.EditButtons(ctx, chat, msgID, rows)
 	case "route":
 		routes, err := b.Store.RoutesAt(ctx, c.StopID)
 		if err != nil {
@@ -259,9 +412,7 @@ func (b *Bot) onButton(ctx context.Context, chat int64, data string) error {
 		if !slices.Contains(routes, val) {
 			return b.say(ctx, chat, "이 정류소를 지나지 않는 버스예요. 버튼에서 골라 주세요.")
 		}
-		c.RouteNo, c.Step = val, stepDays
-		return b.saveAndSay(ctx, chat, c, "어느 요일에 알려 드릴까요?",
-			[]telegram.Button{{Text: "평일", Data: "days:weekdays"}, {Text: "매일", Data: "days:all"}, {Text: "직접 고르기", Data: "days:custom"}})
+		return b.chooseRoute(ctx, chat, c, val)
 	case "days":
 		switch val {
 		case "weekdays":

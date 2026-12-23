@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,28 +71,25 @@ func (f *fixture) startPolling(t *testing.T) {
 
 // user는 한 채팅의 사용자다. 입력 하나마다 봇 답장 하나를 기다린다.
 type user struct {
-	t    *testing.T
-	f    *fixture
-	chat int64
-	seen int
-}
-
-func (u *user) replies() []telegram.Sent {
-	var out []telegram.Sent
-	for _, m := range u.f.tg.Messages() {
-		if m.ChatID == u.chat {
-			out = append(out, m)
-		}
-	}
-	return out
+	t      *testing.T
+	f      *fixture
+	chat   int64
+	seen   int
+	lastID int64 // 마지막 답장의 message_id(가짜 서버 순번)
 }
 
 func (u *user) wait() telegram.Sent {
 	u.t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if r := u.replies(); len(r) > u.seen {
-			u.seen++
-			return r[u.seen-1]
+		n := 0
+		for i, m := range u.f.tg.Messages() {
+			if m.ChatID != u.chat {
+				continue
+			}
+			if n++; n > u.seen {
+				u.seen, u.lastID = n, int64(i+1)
+				return m
+			}
 		}
 		if time.Now().After(deadline) {
 			u.t.Fatalf("chat %d: no reply (seen %d)", u.chat, u.seen)
@@ -109,8 +107,17 @@ func (u *user) say(text string) telegram.Sent {
 
 func (u *user) press(data string) telegram.Sent {
 	u.t.Helper()
+	return u.pressOn(0, data)
+}
+
+// pressOn은 messageID 메시지에 달린 버튼을 누른다(0이면 메시지 정보 없음).
+func (u *user) pressOn(messageID int64, data string) telegram.Sent {
+	u.t.Helper()
 	cq := telegram.CallbackQuery{ID: "cb", Data: data}
 	cq.From.ID = u.chat
+	if messageID != 0 {
+		cq.Message = &telegram.Message{MessageID: messageID}
+	}
 	u.f.tg.Push(telegram.Update{CallbackQuery: &cq})
 	return u.wait()
 }
@@ -301,4 +308,173 @@ func TestRoutesPerRow(t *testing.T) {
 			t.Errorf("routesPerRow(%v) = %d, want %d", tc.routes, got, tc.want)
 		}
 	}
+}
+
+// manyRoutes는 노선 n개다. 서울 실제 노선 이름 모양(간선·지선·광역·심야·마을·경기 지역 표기)을 섞는다.
+func manyRoutes(n int) []string {
+	mixed := []string{"N13", "강남06-1", "9303하남", "M4403화성", "2000-1남양주", "1007(예약)화성", "8442출근", "9", "02", "3412"}
+	out := append([]string(nil), mixed...)
+	for i := 0; len(out) < n; i++ {
+		out = append(out, fmt.Sprint(100+i*7))
+	}
+	return out[:n]
+}
+
+func buttonData(m telegram.Sent) []string {
+	var out []string
+	for _, row := range m.Buttons {
+		for _, b := range row {
+			out = append(out, b.Data)
+		}
+	}
+	return out
+}
+
+func TestNaturalSort(t *testing.T) {
+	routes := []string{"강남06-1", "N13", "9303하남", "1100", "146", "02", "9", "2000-2남양주", "2000-1남양주", "M4403화성", "360"}
+	slices.SortFunc(routes, naturalCmp)
+	want := []string{"02", "9", "146", "360", "1100", "2000-1남양주", "2000-2남양주", "9303하남", "M4403화성", "N13", "강남06-1"}
+	if !slices.Equal(routes, want) {
+		t.Fatalf("sorted = %v\nwant     %v", routes, want)
+	}
+}
+
+// 노선 5개·13개·70개의 첫 화면, 쪽 이동, 콜백 데이터 길이(텔레그램 64바이트).
+func TestRoutePage(t *testing.T) {
+	for _, tc := range []struct {
+		n, pages int
+	}{{5, 0}, {12, 0}, {13, 2}, {70, 7}} {
+		routes := manyRoutes(tc.n)
+		slices.SortFunc(routes, naturalCmp)
+		seen := map[string]bool{}
+		for p := range max(tc.pages, 1) {
+			rows := routePage(routes, p)
+			for _, row := range rows {
+				for _, b := range row {
+					if len(b.Data) > 64 {
+						t.Errorf("n=%d callback %q is %d bytes", tc.n, b.Data, len(b.Data))
+					}
+					if strings.HasPrefix(b.Data, "route:") {
+						seen[b.Data] = true
+					}
+				}
+			}
+			if tc.pages == 0 {
+				continue
+			}
+			nav := rows[len(rows)-1]
+			if got := nav[slices.IndexFunc(nav, func(b telegram.Button) bool { return b.Data == "rpage:here" })].Text; got != fmt.Sprintf("%d/%d", p+1, tc.pages) {
+				t.Errorf("n=%d page %d indicator = %q", tc.n, p, got)
+			}
+			hasPrev := nav[0].Text == "◀ 이전"
+			hasNext := nav[len(nav)-1].Text == "다음 ▶"
+			if hasPrev != (p > 0) || hasNext != (p < tc.pages-1) {
+				t.Errorf("n=%d page %d nav = %+v", tc.n, p, nav)
+			}
+		}
+		if len(seen) != tc.n {
+			t.Errorf("n=%d: %d routes reachable across pages", tc.n, len(seen))
+		}
+	}
+	// 범위를 벗어난 쪽은 끝 쪽으로 맞춘다(지난 버튼·조작된 값).
+	routes := manyRoutes(70)
+	if !slices.Equal(buttonData(telegram.Sent{Buttons: routePage(routes, 99)}), buttonData(telegram.Sent{Buttons: routePage(routes, 6)})) {
+		t.Error("page 99 should clamp to last page")
+	}
+	// 노선 이름이 아주 길어도 64바이트를 넘지 않는지(서울 최장급 이름 + 여유).
+	if d := "route:" + "1550-1(예약)오산" + "(퇴근)"; len(d) > 64 {
+		t.Errorf("long route callback %d bytes", len(d))
+	}
+}
+
+func TestMatchRoutes(t *testing.T) {
+	routes := []string{"146", "1460", "147", "9303하남", "1000고양", "1000구리", "N13", "강남06-1", "740"}
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		{"146", []string{"146"}},               // 정확히 같은 번호가 앞부분 일치(1460)보다 우선
+		{"146번", []string{"146"}},              // "번" 붙여도
+		{"9303", []string{"9303하남"}},           // 지역 표기 없이
+		{"1000", []string{"1000고양", "1000구리"}}, // 같은 번호 다른 지역 → 후보
+		{"14", []string{"146", "1460", "147"}}, // 앞부분 일치
+		{"n13", []string{"N13"}},               // 소문자
+		{"강남06", []string{"강남06-1"}},           // 마을버스 앞부분
+		{"999", nil},                           // 없음
+		{" ", nil},
+	} {
+		if got := matchRoutes(routes, tc.q); !slices.Equal(got, tc.want) {
+			t.Errorf("matchRoutes(%q) = %v, want %v", tc.q, got, tc.want)
+		}
+	}
+}
+
+// 70개 노선 정류소: 첫 화면 → 다음 쪽(같은 메시지 버튼 수정) → 번호 입력(정확·앞부분·없음) → 예약 계속.
+func TestManyRoutesConversation(t *testing.T) {
+	f := setup(t)
+	f.startPolling(t)
+	ctx := context.Background()
+	routes := manyRoutes(70)
+	if _, err := f.store.Pool.Exec(ctx, `INSERT INTO stops (id, name) VALUES ('ST900', '양재역') ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range routes {
+		if _, err := f.store.Pool.Exec(ctx, `INSERT INTO routes (route_no, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.Pool.Exec(ctx, `INSERT INTO stop_routes (stop_id, route_no) VALUES ('ST900', $1) ON CONFLICT DO NOTHING`, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	show := func(label string, m telegram.Sent) {
+		t.Logf("[%s] text=%q editOf=%d", label, m.Text, m.EditOf)
+		for _, row := range m.Buttons {
+			var cells []string
+			for _, b := range row {
+				cells = append(cells, b.Text)
+			}
+			t.Logf("    | %s |", strings.Join(cells, " | "))
+		}
+	}
+	u := &user{t: t, f: f, chat: 7070}
+	u.say("/new")
+	u.say("양재역")
+	first := u.press("stop:ST900")
+	firstID := u.lastID
+	show("첫 화면", first)
+	expect(t, first, "노선이 70개라 10개씩")
+	expect(t, first, "버스 번호를 바로 입력해도 돼요")
+	if d := buttonData(first); len(d) != 12 || d[0] != "route:02" || d[1] != "route:9" || !slices.Contains(d, "rpage:1") || slices.Contains(d, "rpage:-1") {
+		t.Fatalf("first page = %v", d)
+	}
+
+	next := u.pressOn(firstID, "rpage:1")
+	show("다음 쪽", next)
+	if next.EditOf != firstID || next.Text != "" {
+		t.Fatalf("next page should edit message %d, got %+v", firstID, next)
+	}
+	if d := buttonData(next); !slices.Contains(d, "rpage:0") || !slices.Contains(d, "rpage:2") || slices.Contains(d, "route:02") {
+		t.Fatalf("second page = %v", d)
+	}
+
+	m := u.say("999")
+	show("번호 없음", m)
+	expect(t, m, "번호가 없어요")
+	m = u.say("10")
+	show("앞부분 일치", m)
+	expect(t, m, "어느 버스인가요?")
+	if d := buttonData(m); !slices.Equal(d, []string{"route:100", "route:107", "route:1007(예약)화성"}) {
+		t.Fatalf("prefix candidates = %v", d)
+	}
+	m = u.say("9303")
+	show("정확히 일치", m)
+	expect(t, m, "9303번 (하남)을 골랐어요")
+	if !hasButton(m, "days:weekdays") {
+		t.Fatalf("after pick = %+v", m.Buttons)
+	}
+	u.press("days:weekdays")
+	u.say("07:00")
+	u.say("08:00")
+	expect(t, u.press("stops:3"), "양재역 9303번 (하남)")
+	expect(t, u.press("confirm:yes"), "등록했어요")
 }
