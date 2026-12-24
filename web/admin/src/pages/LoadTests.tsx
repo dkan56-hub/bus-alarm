@@ -52,7 +52,7 @@ export default function LoadTests() {
             {data?.length === 0 && (
               <tr>
                 <td colSpan={8} className="empty">
-                  아직 결과가 없습니다. k6 실행 스크립트가 load_test_runs 테이블에 넣습니다(README 참고).
+                  아직 결과가 없습니다. k6 실행 스크립트가 load_test_runs 테이블에 넣습니다(docs/operations.md 참고).
                 </td>
               </tr>
             )}
