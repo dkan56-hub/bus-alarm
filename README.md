@@ -6,6 +6,88 @@
 - 구성: 텔레그램 봇(예약 요청·응답), 운영자 관리 페이지, 서버(알림 API + 알림 엔진, PostgreSQL, Redis)
 - 언어: Go(API·엔진), React + TypeScript(관리 페이지)
 - 아키텍처 구조도: _(링크 자리: 공개 가능한 구조도를 만들면 여기에 연결)_
+- 라이선스: [MIT](LICENSE) · 보안 문제 알리기: [SECURITY.md](SECURITY.md)
+
+## 직접 띄워 쓰기
+
+누구나 이 저장소로 **자기 봇**을 띄워 쓸 수 있다. 이 절만 읽으면 된다. 아래 다른 절은 자세한 설명과 이 저장소 운영자용 내용이다.
+
+### 무엇을 하나
+
+텔레그램 봇에게 "강남역에서 146번이 3정거장 전에 오면 알려 줘, 평일 7:30~8:30" 같은 예약을 걸어 두면, 매일 그 시간대에 서버가 1분마다 서울 버스 도착 정보를 보고 조건에 맞는 버스가 오면 `🚌 146번이 강남역 3정거장 전이에요(약 5분).`처럼 알려 준다. 앱을 켜 둘 필요가 없다.
+
+_(화면 자리: `docs/bot-chat.png` — 봇 대화·알림 캡처를 넣으면 여기에 보인다)_ 운영자 관리 페이지 캡처는 [docs/admin](docs/admin)에 있다.
+
+### 준비물
+
+| 무엇 | 어디서 | 언제 필요 |
+| --- | --- | --- |
+| Docker(Docker Desktop 또는 Docker Engine + compose) | [docker.com](https://docs.docker.com/get-docker/) | 항상 |
+| 텔레그램 봇 토큰 | 텔레그램에서 [@BotFather](https://t.me/BotFather)에게 `/newbot` | 실제 봇으로 쓸 때 |
+| 공공데이터포털 인증키 | [data.go.kr](https://www.data.go.kr) 가입 → 아래 두 서비스 **활용신청**(개발계정) | 실제 버스 정보로 쓸 때 |
+
+공공데이터포털에서 활용신청할 서비스(키는 계정에 하나지만, 서비스마다 따로 신청해야 그 서비스에 쓸 수 있다):
+
+- **서울특별시_정류소정보조회 서비스** ([15000303](https://www.data.go.kr/data/15000303/openapi.do)) — 버스 도착 조회
+- **서울특별시_노선정보조회 서비스** ([15000193](https://www.data.go.kr/data/15000193/openapi.do)) — 정류소·노선 목록 받기
+
+개발계정은 서비스마다 **하루 1,000회**까지 부를 수 있다. 앱은 이 한도 안에서 돌도록 나눠 부른다(아래 「제한」).
+
+### 1. 키 없이 맛보기(가짜 모드)
+
+가짜 버스 API와 가짜 텔레그램이 함께 떠서 아무 키도 필요 없다.
+
+```sh
+git clone https://github.com/dkan56-hub/bus-alarm.git && cd bus-alarm
+cp .env.example .env
+docker compose up --build -d
+curl -X POST localhost:8082/updates -d '{"message":{"chat":{"id":111},"text":"/new"}}'
+curl localhost:8082/messages      # 봇이 보낸 답장
+open http://localhost:8080/admin/ # 관리 페이지(로컬은 로그인 없음)
+```
+
+이어서 해 볼 명령은 아래 「실행 (docker compose, 가짜 텔레그램)」. 끝나면 `docker compose down -v`.
+
+### 2. 내 컴퓨터에서 실제로 쓰기
+
+봇은 long polling(내 컴퓨터가 텔레그램에 새 메시지를 물어 가는 방식)으로 받으므로 공개 주소·도메인이 필요 없다. 컴퓨터가 켜져 있는 동안만 알림이 온다.
+
+1. `.env`를 열어 아래 값을 채운다. `.env`는 커밋하지 않는다(이미 `.gitignore`에 있다).
+
+   | 항목 | 값 |
+   | --- | --- |
+   | `TELEGRAM_BOT_TOKEN` | BotFather가 준 토큰 |
+   | `BUS_API_MODE` | `seoul` |
+   | `BUS_API_KEY` | data.go.kr 마이페이지의 **일반 인증키(Decoding)** |
+   | `POSTGRES_PASSWORD`, `INTERNAL_API_TOKEN` | `change-me` 대신 아무 긴 문자열(`openssl rand -hex 24`) |
+
+2. 실행한다. 처음 한 번은 정류소 목록을 받느라 30초쯤 걸린다.
+
+   ```sh
+   docker compose down -v   # 가짜 모드로 띄운 적이 있으면 먼저 지운다(가짜 정류소가 남지 않게)
+   docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d
+   docker compose logs -f api engine   # "bot: long polling started", "stop sync done" 확인
+   ```
+
+3. 텔레그램에서 내 봇을 열고 `/start` → `/new`. 정류소 이름(예: `강남역`) → 버튼 → 버스 번호 → 요일 → 시간대 → 몇 정거장 전 → `등록`. 명령 목록은 「봇 명령」.
+
+자세한 설명: 「실제 서울 버스 API로 실행하는 법」, 「실제 텔레그램으로 확인하는 법」. 개발용 compose는 PostgreSQL(5432)·Redis(6379)도 호스트에 열므로 집 컴퓨터 같은 곳에서만 쓰고, 인터넷에 직접 노출된 서버에서는 아래 3번 구성을 쓴다.
+
+### 3. (선택) 내 서버에 올려 24시간 쓰기
+
+`deploy/`에 서버 한 대용 구성이 있다: docker compose + 입구 Caddy(HTTPS 인증서 자동) + 웹훅(텔레그램이 내 서버로 메시지를 보내는 방식). 도메인이 없으면 [sslip.io](https://sslip.io)로 서버 IP를 주소로 쓸 수 있다(예: IP가 `203.0.113.7`이면 `203-0-113-7.sslip.io`, 스테이징은 `staging.203-0-113-7.sslip.io`). 설치 순서·환경 파일·백업·되돌리기는 아래 「서버 배포」를 따른다. 저장소를 포크해 쓰면 이미지는 내 계정의 GHCR(`ghcr.io/<내 계정>/bus-alarm-*`)로 올라가고, 저장소 변수 `DEPLOY_ENABLED=true`를 넣기 전에는 자동 배포가 돌지 않는다.
+
+### 꼭 지킬 규칙: 봇 토큰 하나 = 실행 하나
+
+- 같은 봇 토큰으로 두 곳을 동시에 돌리지 않는다. 텔레그램은 한 봇의 메시지를 한 곳에만 준다.
+- 특히 서버(웹훅)에서 돌고 있는 봇 토큰으로 내 컴퓨터에서 long polling을 켜면, 시작할 때 웹훅을 지워 버려 **서버 봇이 메시지를 못 받게 된다**. 시험용은 BotFather로 봇을 하나 더 만들어 쓴다(이 저장소도 운영 봇과 스테이징 봇을 따로 둔다).
+- long polling은 api 1대만 돈다. 엔진은 여러 대여도 된다.
+
+### 제한
+
+- **서울 버스만** 된다(서울특별시 버스정보 Open API). 경기·인천 노선도 서울 정류소를 지나면 보이지만, 다른 지역 정류소는 없다.
+- **하루 호출 한도**: 개발계정은 서비스마다 하루 1,000회. 도착 조회는 예약 수가 아니라 정류소 수 × 감시 시간(분)만큼 부르므로, 정류소 2곳을 하루 1시간씩이면 약 120회다. 한도를 넘으면 그날 남은 조회를 멈춘다(`BUS_API_DAILY_LIMIT`). 정류소 목록 받기는 하루 900회 안에서 나눠 돌아, 첫날에는 일부 노선이 아직 안 보일 수 있다. 더 필요하면 data.go.kr에서 운영계정으로 올린다.
+- 시간대는 한국 시간만, 자정을 넘는 시간대는 두 예약으로 나눈다. 1인당 예약 5개, 예약 하나에 하루 최대 3회 알림.
 
 ## 실행 (docker compose, 가짜 텔레그램)
 
@@ -126,7 +208,7 @@ open http://localhost:8080/admin/
    ```sh
    ADMIN_DEV_NOAUTH=              # 비워야 GitHub 로그인을 쓴다
    ADMIN_BASE_URL=http://localhost:8080   # OAuth 앱의 주소와 같게. https면 쿠키에 Secure가 붙는다
-   ADMIN_GITHUB_ALLOW=dkan56-hub  # 들어올 수 있는 GitHub 계정(쉼표로 여러 개)
+   ADMIN_GITHUB_ALLOW=<내 GitHub 계정>  # 들어올 수 있는 GitHub 계정(쉼표로 여러 개)
    GITHUB_CLIENT_ID=<Client ID>
    GITHUB_CLIENT_SECRET=<Client Secret>
    ADMIN_SESSION_KEY=<openssl rand -hex 32 결과>
@@ -160,6 +242,8 @@ docker compose exec -T postgres psql -U busalarm -d busalarm -c \
 ```
 
 ## 서버 배포
+
+> 운영자용: 이 절은 이 저장소 운영자가 실제로 쓰는 구성(서버 1대에 운영·스테이징 두 벌, GitHub Actions 배포)이다. 포크해서 직접 띄우는 사람은 「오너」를 자기 자신으로, 도메인·GitHub 계정·secrets를 자기 것으로 바꿔 읽는다. 서버 주소·채팅 id·키 같은 실제 값은 저장소에 두지 않고 서버의 env 파일과 GitHub secrets에만 둔다.
 
 구성(결정: Notion SSOT ADR, 2026-12-23): AWS Lightsail 서울 서버 1대(Ubuntu, 2GB)에서 docker compose로 **운영·스테이징 두 벌**을 같은 이미지로 띄운다. 외부 입구는 Caddy 하나(80·443, 인증서 자동)이고 도메인으로 운영·스테이징 api를 나눈다. DB·Redis·엔진은 밖에 열지 않는다. 운영 DB는 매일 백업해 Lightsail 버킷(S3 호환)에 올린다.
 
