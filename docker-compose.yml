@@ -1,5 +1,5 @@
 # 로컬 실행(가짜 텔레그램): cp .env.example .env && docker compose up --build -d
-# 실제 텔레그램: docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d (README 참고)
+# 실제 텔레그램: docker compose -f docker-compose.yml -f docker-compose.telegram.yml up --build -d (README.md)
 # 엔진 2대(engine 서비스 replicas)가 돈다. 버스 API는 .env의 BUS_API_MODE로 고른다:
 #   fake(기본): 가짜 버스 API(fakebus) + 시드 정류소 / seoul: 서울 버스정보 Open API(BUS_API_KEY) + 정류소 하루 1회 동기화
 # 모드를 바꾸면 정류소 시드가 달라지므로 docker compose down -v 로 DB 볼륨을 지우고 다시 띄운다.
@@ -53,7 +53,7 @@ services:
     environment:
       <<: *app-env
       TELEGRAM_UPDATES: polling   # 봇 업데이트를 long polling으로 받는다(공개 URL 불필요). api는 1대만.
-      # 관리 페이지(http://localhost:8080/admin/). 로컬은 로그인 생략, 그 밖은 GitHub OAuth(README).
+      # 관리 페이지(http://localhost:8080/admin/). 로컬은 로그인 생략, 그 밖은 GitHub OAuth(docs/operations.md).
       APP_ENV: ${APP_ENV:-local}
       ADMIN_DEV_NOAUTH: ${ADMIN_DEV_NOAUTH:-}
       ADMIN_STATIC_DIR: /admin-static

@@ -1,7 +1,7 @@
 # main 병합 → 검사(ci) → 이미지 GHCR 푸시 → 스테이징 배포·① 점검·② 시나리오. 여기서 멈춘다.
 # 이 실행이 성공(초록)이면 그 커밋의 이미지가 "스테이징 통과"다. 운영은 production.yml을 손으로 실행한다.
 # 서버(/srv/bus-alarm/staging)에 SSH로 들어가 deploy/deploy.sh를 부른다.
-# 필요한 secrets와 서버 준비: README「서버 배포」. 저장소 변수 DEPLOY_ENABLED=true 전에는 ci만 돈다(서버 준비 전).
+# 필요한 secrets와 서버 준비: docs/deploy.md. 저장소 변수 DEPLOY_ENABLED=true 전에는 ci만 돈다(서버 준비 전).
 name: deploy
 on:
   push:

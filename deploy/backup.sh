@@ -2,7 +2,7 @@
 # 운영 DB 매일 백업: pg_dump → gzip → S3 호환 버킷. 매일분 7일, 주간분(일요일) 4주 보관.
 #   deploy/backup.sh <backup.env> [프로젝트 이름, 기본 busalarm]
 # 서버 cron(server-setup.sh가 등록)이 매일 04:30(KST)에 부른다. aws CLI는 amazon/aws-cli 이미지로 쓴다.
-# 복구: README「서버 배포 > 복구」.
+# 복구: docs/operations.md 「복구(DB 백업에서)」.
 set -euo pipefail
 env_file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 p=${2:-busalarm}

@@ -41,7 +41,7 @@ cat >/etc/cron.d/bus-alarm-backup <<'CRON'
 CRON
 
 cat <<'DONE'
-서버 준비 끝. 다음(README「서버 배포」):
+서버 준비 끝. 다음(docs/deploy.md):
   1) /srv/bus-alarm/edge.env, backup.env, production/app.env, staging/app.env 를 예시대로 채우고 chmod 600
   2) GitHub Actions secrets(SSH_HOST 등) 등록 후 main에 병합하면 스테이징부터 배포된다
 DONE
