@@ -1,1 +1,4 @@
 .env
+# 서버 env(app.env·backup.env·edge.env 등). 예시(*.env.example)만 커밋한다.
+*.env
+!*.env.example

@@ -4,3 +4,4 @@
 *.md
 web/admin/node_modules
 web/admin/dist
+*.env
