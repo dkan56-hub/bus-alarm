@@ -55,7 +55,7 @@ export type Dashboard = {
   reservations: { active: number; users: number; pausedToday: number };
   watching: { stops: number; reservations: number };
   delay: { count: number; p50Ms: number; p95Ms: number; targetMs: number };
-  busApi: { used: number; limit: number };
+  busApi: { used: number; limit: number; now: number };
   hourly: number[];
   engine: {
     pollWaiting: number;

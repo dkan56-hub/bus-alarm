@@ -127,6 +127,7 @@ func TestDashboardNumbers(t *testing.T) {
 	rec(t, f, postgres.Delivery{ReservationID: a.ID, Date: domain.ServiceDate(old), VehicleID: "VOLD", SentAt: old, Delay: 99 * time.Second, Result: "sent", Attempts: 2})
 
 	f.rdb.Set(ctx, "quota:busapi:"+today, 612, time.Hour)
+	f.rdb.Set(ctx, engine.NowCountKey(today), 12, time.Hour)
 	f.rdb.XGroupCreateMkStream(ctx, engine.PollStream, engine.Group, "$")
 	for range 3 {
 		f.rdb.XAdd(ctx, &redis.XAddArgs{Stream: engine.PollStream, Values: map[string]any{"job": "{}"}})
@@ -165,6 +166,7 @@ func TestDashboardNumbers(t *testing.T) {
 	check("p95", d.Delay.P95Ms, 8800) // 4000 + 0.8 × (10000 − 4000)
 	check("busapi used", d.BusAPI.Used, 612)
 	check("busapi limit", d.BusAPI.Limit, 1000)
+	check("now", d.BusAPI.Now, 12)
 	check("poll waiting", d.Engine.PollWaiting, 3)
 	check("send waiting", d.Engine.SendWaiting, 0)
 	check("dlq", d.Engine.DLQ, 2)

@@ -1,6 +1,7 @@
 // Package bot은 텔레그램 봇 대화다(SSOT 3번 시나리오 S1·S3).
 //
 //	/start 사용자 연결 · /new 대화형 예약 · /list · /off n · /on n · /delete n · /pause(오늘만 쉬기) · /cancel
+//	/now 정류소번호 [버스] 지금 도착 보기(now.go)
 //
 // /new 진행 상태는 Redis에 10분 동안만 둔다(conv:{chat}). 업데이트는 Poll(long polling) 또는 Webhook으로 받는다.
 package bot
@@ -24,6 +25,7 @@ import (
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/redis"
 	"github.com/dkan56-hub/bus-alarm/internal/adapters/telegram"
 	"github.com/dkan56-hub/bus-alarm/internal/domain"
+	"github.com/dkan56-hub/bus-alarm/internal/engine"
 )
 
 const convTTL = 10 * time.Minute
@@ -33,11 +35,16 @@ type Bot struct {
 	Store *postgres.Store
 	RDB   *redis.Client
 	Now   func() time.Time // 테스트에서 바꾼다. nil이면 time.Now
+
+	// 「지금 보기」(/now)
+	Engine             *engine.Engine // 엔진의 정류소 조회(캐시·하루 한도 카운터)만 쓴다. Run하지 않는다
+	NowDailyLimit      int            // 한 사람이 하루에 쓰는 횟수
+	NowMinQuotaPercent int            // 공공 API 남은 호출이 하루 한도의 이 비율(%)보다 적으면 /now만 멈춘다
 }
 
 // 대화 단계.
 const (
-	stepStop       = "stop"        // 정류소 이름 입력
+	stepStop       = "stop"        // 정류소 이름·번호 입력
 	stepPickStop   = "pick_stop"   // 정류소 버튼
 	stepRoute      = "route"       // 버스 번호 버튼
 	stepDays       = "days"        // 평일/매일/직접 버튼
@@ -57,10 +64,12 @@ type conv struct {
 	Start       domain.Clock   `json:"start,omitempty"`
 	End         domain.Clock   `json:"end,omitempty"`
 	StopsBefore int            `json:"stopsBefore,omitempty"`
+	Now         bool           `json:"now,omitempty"` // 예약이 아니라 「지금 보기」의 버스 고르기(stepRoute만 쓴다)
 }
 
 const help = `버스가 가까워지면 알려 드려요.
 /new 새 예약 (정류소 → 버스 → 요일 → 시간대 → 알림 기준)
+/now 정류소번호 버스 — 지금 어디쯤 오는지 보기. 예: /now 22173 146
 /list 내 예약 · /off 번호 끄기 · /on 번호 켜기 · /delete 번호 삭제
 /pause 오늘만 쉬기 · /cancel 진행 중인 등록 취소`
 
@@ -157,12 +166,14 @@ func (b *Bot) onCommand(ctx context.Context, chat int64, cmd, arg string) error 
 		if n >= domain.MaxReservationsPerUser {
 			return b.say(ctx, chat, fmt.Sprintf("예약은 %d개까지예요. /list 에서 /delete 번호 로 정리한 뒤 다시 해 주세요.", domain.MaxReservationsPerUser))
 		}
-		return b.saveAndSay(ctx, chat, &conv{Step: stepStop}, "타는 정류소 이름을 보내 주세요. 예: 강남역")
+		return b.saveAndSay(ctx, chat, &conv{Step: stepStop}, "타는 정류소 이름이나 번호(정류장 표지판의 5자리 숫자)를 보내 주세요. 예: 강남역 또는 22173")
 	case "/cancel":
 		if err := b.RDB.Del(ctx, convKey(chat)).Err(); err != nil {
 			return err
 		}
 		return b.say(ctx, chat, "진행 중인 등록을 취소했어요.")
+	case "/now":
+		return b.nowCommand(ctx, chat, arg)
 	case "/list":
 		return b.list(ctx, chat)
 	case "/off", "/on", "/delete":
@@ -180,6 +191,16 @@ func (b *Bot) onCommand(ctx context.Context, chat int64, cmd, arg string) error 
 }
 
 func (b *Bot) askStopCandidates(ctx context.Context, chat int64, c *conv, q string) error {
+	no, isNo := parseStopNo(q)
+	stop, err := b.Store.Stop(ctx, no) // 번호가 맞으면 이름 후보를 거치지 않는다
+	switch {
+	case err == nil:
+		return b.askRoute(ctx, chat, c, stop, stopLabel(stop))
+	case !errors.Is(err, postgres.ErrNotFound):
+		return err
+	case isNo:
+		return b.say(ctx, chat, fmt.Sprintf("%s번 정류소를 찾지 못했어요. 표지판의 5자리 번호를 다시 확인하거나 정류소 이름을 보내 주세요.", no))
+	}
 	stops, err := b.Store.SearchStops(ctx, q, 8)
 	if err != nil {
 		return err
@@ -193,6 +214,35 @@ func (b *Bot) askStopCandidates(ctx context.Context, chat int64, c *conv, q stri
 	}
 	c.Step = stepPickStop
 	return b.saveAndSay(ctx, chat, c, "정류소를 골라 주세요. 없으면 다른 이름을 보내 주세요.", rows...)
+}
+
+// askRoute는 고른 정류소의 노선 버튼을 보여 준다. label은 정류소를 부르는 말이다.
+func (b *Bot) askRoute(ctx context.Context, chat int64, c *conv, stop postgres.Stop, label string) error {
+	routes, err := b.routesAt(ctx, stop.ID)
+	if err != nil {
+		return err
+	}
+	if len(routes) == 0 {
+		text := "이 정류소를 지나는 버스 정보가 없어요."
+		if !c.Now {
+			text += " 다른 정류소를 보내 주세요."
+		}
+		return b.say(ctx, chat, text)
+	}
+	c.StopID, c.StopName, c.Step = stop.ID, stop.Name, stepRoute
+	text := label + c.routeQuestion()
+	if len(routes) > maxRouteButtons {
+		text += fmt.Sprintf(" 노선이 %d개라 %d개씩 보여 드려요.\n버스 번호를 바로 입력해도 돼요. 예: %s",
+			len(routes), routesPerPage, routeNumber(routes[0]))
+	}
+	return b.saveAndSay(ctx, chat, c, text, routePage(routes, 0)...)
+}
+
+func (c *conv) routeQuestion() string {
+	if c.Now {
+		return "에서 지금 볼 버스를 골라 주세요."
+	}
+	return "에서 탈 버스를 골라 주세요."
 }
 
 // routesPerRow는 버튼 글자가 잘리지 않게 한 줄 개수를 고른다(휴대폰 화면 기준, 버튼 하나에 한글 약 12자).
@@ -334,16 +384,23 @@ func (b *Bot) pickRouteByText(ctx context.Context, chat int64, c *conv, q string
 	case len(found) == 1:
 		return b.chooseRoute(ctx, chat, c, found[0])
 	case len(found) == 0:
-		return b.say(ctx, chat, fmt.Sprintf("이 정류소를 지나는 버스 중 %q 번호가 없어요. 버스 번호를 다시 보내거나 버튼에서 골라 주세요.", q))
+		var rows [][]telegram.Button
+		if c.Now { // /now 정류소 버스 로 바로 오면 아직 노선 버튼을 보여 준 적이 없다
+			rows = routePage(routes, 0)
+		}
+		return b.saveAndSay(ctx, chat, c, fmt.Sprintf("이 정류소를 지나는 버스 중 %q 번호가 없어요. 버스 번호를 다시 보내거나 버튼에서 골라 주세요.", q), rows...)
 	}
 	text := "어느 버스인가요?"
 	if len(found) > routesPerPage {
 		found, text = found[:routesPerPage], fmt.Sprintf("맞는 버스가 많아요. 앞 %d개만 보여 드려요. 번호를 더 입력해도 돼요.", routesPerPage)
 	}
-	return b.say(ctx, chat, text, routeButtons(found)...)
+	return b.saveAndSay(ctx, chat, c, text, routeButtons(found)...)
 }
 
 func (b *Bot) chooseRoute(ctx context.Context, chat int64, c *conv, route string) error {
+	if c.Now { // 진행 상태는 그대로 둔다. 같은 버튼을 다시 누르면 새로 볼 수 있다
+		return b.answerNow(ctx, chat, c.StopID, c.StopName, route)
+	}
 	c.RouteNo, c.Step = route, stepDays
 	return b.saveAndSay(ctx, chat, c, domain.RouteLabel(route)+"을 골랐어요. 어느 요일에 알려 드릴까요?",
 		[]telegram.Button{{Text: "평일", Data: "days:weekdays"}, {Text: "매일", Data: "days:all"}, {Text: "직접 고르기", Data: "days:custom"}})
@@ -352,13 +409,16 @@ func (b *Bot) chooseRoute(ctx context.Context, chat int64, c *conv, route string
 // stopLabel은 같은 이름의 정류소(길 양쪽 등)를 구분하도록 다음 정류소와 번호를 붙인다.
 func stopLabel(s postgres.Stop) string {
 	if s.Next == "" {
-		return s.Name
+		return fmt.Sprintf("%s (%s)", s.Name, s.ID)
 	}
 	return fmt.Sprintf("%s → %s 방면 (%s)", s.Name, s.Next, s.ID)
 }
 
 func (b *Bot) onButton(ctx context.Context, chat, msgID int64, data string) error {
 	kind, val, _ := strings.Cut(data, ":")
+	if kind == "now" { // /list의 「지금 보기」. 대화 단계와 상관없이 언제나 쓸 수 있다
+		return b.nowButton(ctx, chat, val)
+	}
 	c, err := b.load(ctx, chat)
 	if err != nil {
 		return err
@@ -376,20 +436,7 @@ func (b *Bot) onButton(ctx context.Context, chat, msgID int64, data string) erro
 		if err != nil {
 			return err
 		}
-		routes, err := b.routesAt(ctx, stop.ID)
-		if err != nil {
-			return err
-		}
-		if len(routes) == 0 {
-			return b.say(ctx, chat, "이 정류소를 지나는 버스 정보가 없어요. 다른 정류소를 보내 주세요.")
-		}
-		c.StopID, c.StopName, c.Step = stop.ID, stop.Name, stepRoute
-		text := stop.Name + "에서 탈 버스를 골라 주세요."
-		if len(routes) > maxRouteButtons {
-			text = fmt.Sprintf("%s에서 탈 버스를 골라 주세요. 노선이 %d개라 %d개씩 보여 드려요.\n버스 번호를 바로 입력해도 돼요. 예: %s",
-				stop.Name, len(routes), routesPerPage, routeNumber(routes[0]))
-		}
-		return b.saveAndSay(ctx, chat, c, text, routePage(routes, 0)...)
+		return b.askRoute(ctx, chat, c, stop, stop.Name)
 	case "rpage":
 		if val == "here" { // 쪽 표시 버튼. 같은 버튼으로 고치면 텔레그램이 400(message is not modified)
 			return nil
@@ -401,7 +448,7 @@ func (b *Bot) onButton(ctx context.Context, chat, msgID int64, data string) erro
 		page, _ := strconv.Atoi(val)
 		rows := routePage(routes, page)
 		if msgID == 0 { // 버튼이 달린 메시지를 모르면 새로 보낸다
-			return b.say(ctx, chat, c.StopName+"에서 탈 버스를 골라 주세요.", rows...)
+			return b.say(ctx, chat, c.StopName+c.routeQuestion(), rows...)
 		}
 		return b.TG.EditButtons(ctx, chat, msgID, rows)
 	case "route":
@@ -480,15 +527,17 @@ func (b *Bot) list(ctx context.Context, chat int64) error {
 	}
 	var sb strings.Builder
 	sb.WriteString("내 예약\n")
+	var rows [][]telegram.Button
 	for i, r := range rs {
 		state := "켜짐"
 		if !r.Active {
 			state = "꺼짐"
 		}
 		fmt.Fprintf(&sb, "%d. %s (%s)\n", i+1, summary(r), state)
+		rows = append(rows, []telegram.Button{{Text: fmt.Sprintf("%d. %s 지금 보기", i+1, domain.RouteLabel(r.RouteNo)), Data: "now:" + r.StopID + ":" + r.RouteNo}})
 	}
 	sb.WriteString("/off 번호 · /on 번호 · /delete 번호")
-	return b.say(ctx, chat, sb.String())
+	return b.say(ctx, chat, sb.String(), rows...)
 }
 
 // change는 /off·/on·/delete n 이다. n은 /list의 번호이고, 자기 예약만 바꿀 수 있다.

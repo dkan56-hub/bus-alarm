@@ -193,3 +193,23 @@ func TestMessageVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestNowMessage(t *testing.T) {
+	bus := func(route string, stops, minutes int) Arrival {
+		return Arrival{RouteNo: route, VehicleID: "V", RemainingStops: stops, Minutes: minutes}
+	}
+	for _, tc := range []struct {
+		name string
+		in   []Arrival
+		want string
+	}{
+		{"두 대(가까운 순, 다른 노선 제외)", []Arrival{bus("146", 9, 18), bus("360", 1, 1), bus("146", 4, 7)}, "첫차 4정거장 전(약 7분), 다음 차 9정거장 전(약 18분)"},
+		{"한 대, 시간 모름", []Arrival{bus("146", 4, 0)}, "첫차 4정거장 전"},
+		{"곧 도착", []Arrival{bus("146", 0, 0), bus("146", 1, 2)}, "첫차 곧 도착, 다음 차 곧 도착(약 2분)"},
+		{"없음", []Arrival{bus("360", 1, 1)}, "지금 오고 있는 버스가 없어요."},
+	} {
+		if got, want := NowMessage("146", "강남역10번출구", tc.in), "🚌 146번 · 강남역10번출구: "+tc.want; got != want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, want)
+		}
+	}
+}

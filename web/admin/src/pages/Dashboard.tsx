@@ -49,7 +49,7 @@ function Body({ d }: { d: D }) {
           )}
         </Kpi>
         <Kpi label="공공 API 오늘 호출" value={n(d.busApi.used)}>
-          한도 {n(d.busApi.limit)} · {usedPct}%
+          한도 {n(d.busApi.limit)} · {usedPct}% · 지금 보기 {n(d.busApi.now)}회
           <div
             className="bar"
             role="progressbar"
