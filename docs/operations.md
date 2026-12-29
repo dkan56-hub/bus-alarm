@@ -73,6 +73,7 @@ open http://localhost:8080/admin/
 | 지금 감시 중인 정류소·예약 | 스케줄러와 같은 규칙(활성, 쉬는 날 제외, 지금 요일·시간대)으로 DB에서 계산 |
 | 발송 지연 중앙값·95%(최근 1시간), 시간대별 발송 수(오늘) | DB `deliveries`(결과 `sent`만) |
 | 공공 API 오늘 호출/한도 | Redis `quota:busapi:{날짜}` / `BUS_API_DAILY_LIMIT` |
+| 오늘 「지금 보기」 수 | Redis `now:count:{날짜}`(캐시로 답한 것 포함) |
 | 조회·발송 큐 대기, DLQ | Redis Streams(그룹 lag + pending, `send:dlq` 길이) |
 | 엔진 인스턴스, 스케줄 담당 | 엔진이 10초마다 남기는 하트비트(ZSET `engines`, 30초 넘게 소식 없으면 제외), `lock:schedule:{분}`의 주인 |
 | 캐시 적중률·API 호출·오류(최근 1시간) | 엔진이 남기는 분 단위 카운터 `stat:{이름}:{분}`(2시간 보관) 최근 60개 합 |

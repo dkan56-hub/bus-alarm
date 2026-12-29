@@ -52,6 +52,8 @@ services:
     build: { context: ., args: { APP: api } }
     environment:
       <<: *app-env
+      NOW_DAILY_LIMIT: ${NOW_DAILY_LIMIT:-20}
+      NOW_MIN_QUOTA_PERCENT: ${NOW_MIN_QUOTA_PERCENT:-30}
       TELEGRAM_UPDATES: polling   # 봇 업데이트를 long polling으로 받는다(공개 URL 불필요). api는 1대만.
       # 관리 페이지(http://localhost:8080/admin/). 로컬은 로그인 생략, 그 밖은 GitHub OAuth(docs/operations.md).
       APP_ENV: ${APP_ENV:-local}

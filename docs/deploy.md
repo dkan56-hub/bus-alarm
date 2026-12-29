@@ -29,7 +29,7 @@ main 병합 ─▶ ci 검사 ─▶ 이미지 GHCR 푸시(api·engine·fakes, �
 | `deploy/compose.edge.yml`, `deploy/Caddyfile` | 입구 Caddy. 도메인은 `edge.env`. `/internal/*`은 밖에서 404 |
 | `deploy/deploy.sh <app.env> <태그>` | 이미지 받기 → 마이그레이션(`migrate.sh`, `schema_migrations`에 기록하며 새 파일만) → 교체 |
 | `deploy/check.sh <app.env> [주소]` | ① 헬스, 마이그레이션 전부 적용, 엔진 하트비트 2대, 관리 API 무인증 401, 웹훅 비밀 헤더 없으면 401, 텔레그램 웹훅 등록(getWebhookInfo) |
-| `deploy/scenario.sh <app.env> <채팅 id> [주소]` | ② 웹훅 요청 흉내로 `/new` 예약 → 가짜 도착 정보 변경 → 발송 기록 확인 → 테스트 예약 정리. 다음 버스 기준, 같은 차량 1회, 발송 지연 5초 이내 확인 |
+| `deploy/scenario.sh <app.env> <채팅 id> [주소]` | ② 웹훅 요청 흉내로 `/now` 조회(캐시·횟수 확인) → `/new` 예약 → 가짜 도착 정보 변경 → 발송 기록 확인 → 테스트 예약 정리. 다음 버스 기준, 같은 차량 1회, 발송 지연 5초 이내 확인 |
 | `deploy/backup.sh <backup.env>` | 매일 pg_dump → gzip → 버킷 `daily/`(7일), 일요일분은 `weekly/`(4주) |
 | `deploy/server-setup.sh` | 서버 첫 설치(Docker, 방화벽, 스왑, 배포 사용자, 디렉터리, 백업 cron) |
 | `deploy/local-test.sh` | 서버 없이 로컬에서 운영·스테이징·Caddy를 함께 띄워 ①②를 돌림 |

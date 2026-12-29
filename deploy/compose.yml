@@ -73,6 +73,8 @@ services:
     environment:
       <<: *app-env
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?}
+      NOW_DAILY_LIMIT: ${NOW_DAILY_LIMIT:-20}
+      NOW_MIN_QUOTA_PERCENT: ${NOW_MIN_QUOTA_PERCENT:-30}
       TELEGRAM_UPDATES: webhook
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?}
       TELEGRAM_WEBHOOK_URL: ${PUBLIC_URL:?}/telegram/webhook

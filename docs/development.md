@@ -99,7 +99,19 @@ curl "$(docker compose port --index 1 engine 9090)/metrics"
 
 ## 봇 명령
 
-`/start` 사용자 연결·사용법, `/new` 대화형 예약(정류소 이름 → 후보 버튼 → 버스 번호 → 평일/매일/직접 → 시작·끝 시각 → 3/5정거장 전 → 확인), `/list`, `/off n`, `/on n`, `/delete n`, `/pause`(오늘만 쉬기), `/cancel`. 대화 진행 상태는 Redis에 10분 동안 둔다. 1인당 예약 5개, 자정을 넘는 시간대는 거절, 예약 하나에 하루 최대 3회 알림.
+`/start` 사용자 연결·사용법, `/new` 대화형 예약(정류소 이름 → 후보 버튼, 또는 5자리 정류소 번호 → 버스 번호 → 평일/매일/직접 → 시작·끝 시각 → 3/5정거장 전 → 확인), `/now 정류소번호 [버스]`, `/list`(예약마다 「지금 보기」 버튼), `/off n`, `/on n`, `/delete n`, `/pause`(오늘만 쉬기), `/cancel`. 대화 진행 상태는 Redis에 10분 동안 둔다. 1인당 예약 5개, 자정을 넘는 시간대는 거절, 예약 하나에 하루 최대 3회 알림.
+
+**정류소 번호로 찾기**: 정류장 표지판의 5자리 번호(`22173`, `22-173`)는 `stops.id`(arsId)와 같다. DB만 보고 공공 API를 부르지 않는다. 가짜 모드는 시드 ID(`ST100`)를 그대로 보내면 된다.
+
+**지금 보기**(`internal/bot/now.go`): api 프로세스가 엔진의 `Arrivals`를 그대로 불러 30초 캐시(`arrivals:{정류소}`)와 하루 호출 카운터(`quota:busapi:{날짜}`)를 엔진과 함께 쓴다. 그래서 api에도 `BUS_API_*` 환경 변수가 필요하다. 확인 순서:
+
+1. 오늘 남은 호출이 `BUS_API_DAILY_LIMIT`의 `NOW_MIN_QUOTA_PERCENT`(기본 30)%보다 적으면 거절한다. 캐시가 있어도 거절하고, 사용자 횟수는 쓰지 않는다. 예약 알림은 계속된다.
+2. 사용자 횟수 `now:user:{chat}:{날짜}`(서울 자정에 만료)를 1 늘리고 `NOW_DAILY_LIMIT`(기본 20)을 넘으면 거절한다. 노선 버튼만 보여 주는 것은 세지 않고, 버스 API 오류로 답하지 못한 것은 센다.
+3. 캐시 또는 공공 API로 답하고 `now:count:{날짜}`(관리 대시보드)를 1 늘린다.
+
+```sh
+curl -X POST localhost:8082/updates -d '{"message":{"chat":{"id":111},"text":"/now ST100 146"}}'
+```
 
 ## 구조
 
@@ -111,7 +123,7 @@ internal/domain    예약 규칙(요일·시간대, 서울 시간), 알림 조�
 internal/engine    scheduler → grouper → poller → judge → sender, 지표
 internal/adapters  postgres, redis(Streams 소비·잠금·속도 제한), busapi(가짜 | 서울), telegram
 internal/api       API HTTP 처리기
-internal/bot       텔레그램 봇 대화(/start, /new, /list …)
+internal/bot       텔레그램 봇 대화(/start, /new, /now, /list …)
 internal/admin     관리 API(/admin/api/*), GitHub 로그인, 화면 정적 파일
 web/admin          관리 페이지 화면(React + TypeScript + Vite)
 migrations/        스키마와 시드(SQL)

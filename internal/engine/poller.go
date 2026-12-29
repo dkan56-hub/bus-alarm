@@ -26,7 +26,7 @@ func (e *Engine) handlePoll(ctx context.Context, m redis.Message) error {
 		slog.Warn("poll: stale job dropped", "stop", job.StopID, "at", job.At)
 		return nil
 	}
-	arrivals, err := e.arrivals(ctx, job.StopID, job.Date)
+	arrivals, err := e.Arrivals(ctx, job.StopID, job.Date)
 	if err != nil {
 		slog.Error("poll: arrivals", "stop", job.StopID, "err", err)
 		return nil
@@ -34,8 +34,20 @@ func (e *Engine) handlePoll(ctx context.Context, m redis.Message) error {
 	return e.judge(ctx, job, arrivals)
 }
 
-// arrivals는 캐시를 먼저 보고, 없으면 하루 한도 안에서 공공 API를 부른다.
-func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Arrival, error) {
+// QuotaKey는 그날(서울) 공공 API 호출 수 카운터다. 엔진과 봇의 /now가 함께 쓴다.
+func QuotaKey(date string) string { return "quota:busapi:" + date }
+
+// QuotaBelow는 그날 남은 호출이 하루 한도의 percent%보다 적은지 본다.
+func (e *Engine) QuotaBelow(ctx context.Context, date string, percent int) (bool, error) {
+	used, err := e.RDB.Get(ctx, QuotaKey(date)).Int64()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return false, err
+	}
+	return (e.Cfg.DailyLimit-used)*100 < e.Cfg.DailyLimit*int64(percent), nil
+}
+
+// Arrivals는 캐시를 먼저 보고, 없으면 하루 한도 안에서 공공 API를 부른다. 조회 워커와 봇의 /now가 함께 쓴다.
+func (e *Engine) Arrivals(ctx context.Context, stopID, date string) ([]domain.Arrival, error) {
 	key := "arrivals:" + stopID
 	if b, err := e.RDB.Get(ctx, key).Bytes(); err == nil {
 		var a []domain.Arrival
@@ -45,7 +57,7 @@ func (e *Engine) arrivals(ctx context.Context, stopID, date string) ([]domain.Ar
 			return a, nil
 		}
 	}
-	quotaKey := "quota:busapi:" + date
+	quotaKey := QuotaKey(date)
 	ok, used, err := redis.TakeQuota(ctx, e.RDB, quotaKey, e.Cfg.DailyLimit, 48*time.Hour)
 	if err != nil {
 		return nil, err

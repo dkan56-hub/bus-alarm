@@ -2,7 +2,8 @@
 # ② 시나리오 자동 테스트(스테이징·로컬). 텔레그램 웹훅 요청을 흉내 내 /new로 예약하고, 가짜 버스 API의 도착
 # 정보를 바꿔 알림이 끝까지 가는지 본다. 목표 5분 이내(대기는 엔진의 1분 주기 두세 번).
 #   deploy/scenario.sh <app.env> <테스트 채팅 id> [API 주소]
-# 확인: 다음 버스 기준(등록 전부터 조건 안에 있던 차량은 알리지 않음), 새 차량 알림 1회와 발송 기록,
+# 확인: /now(정류소 번호로 조회, 두 번째는 캐시로 답함, 사람당 횟수 카운터),
+#       다음 버스 기준(등록 전부터 조건 안에 있던 차량은 알리지 않음), 새 차량 알림 1회와 발송 기록,
 #       발송 지연 5초 이내, 같은 차량 1회(한 주기 더 기다려도 두 번째 발송 없음). 끝나면 테스트 예약을 지운다.
 # 봇의 답장·알림은 app.env의 텔레그램으로 실제 발송된다(스테이징: 스테이징 봇 → 테스트 채팅).
 # 테스트 채팅은 스테이징 봇에 /start를 한 번 보내 둔 계정이어야 한다. FAKE_TELEGRAM_URL이 있으면 받은 알림 수도 센다.
@@ -35,7 +36,11 @@ wait_for() { # wait_for <초> <설명> <조건 명령...>
     while [ "$SECONDS" -lt "$until" ]; do "$@" && return 0; sleep 1; done
     fail "$what: ${secs}초 안에 안 됨"
 }
+day=$(TZ=Asia/Seoul date +%F) # /now 카운터 키의 날짜(서울)
+now_used() { rcli GET "now:user:$chat:$day"; }
+bus_calls() { curl -fsS "$fakebus/calls" | { grep -o "\"$stop\":[0-9]*" || echo :0; } | cut -d: -f2; }
 cleanup() {
+    rcli DEL "now:user:$chat:$day" >/dev/null || true
     sql "UPDATE reservations SET active = false, deleted_at = now()
          WHERE deleted_at IS NULL AND user_id = (SELECT id FROM users WHERE chat_id = $chat)" >/dev/null || true
     arrivals '' || true
@@ -43,15 +48,31 @@ cleanup() {
 trap cleanup EXIT
 cleanup # 지난 실행이 남긴 테스트 예약 정리(1인 5개 제한)
 
-alerts_before=$(alerts)
 step "등록 전부터 조건 안에 있는 차량 $old(2정거장 전)"
 arrivals "$(bus "$old" 2)"
 
-step "웹훅으로 /new 대화: 서울역 → $stop → ${route}번 → 매일 00:00~24:00 → 3정거장 전 → 등록"
+# 도착 조회를 이미 많이 쓴 날은 봇이 /now를 거절하므로 건너뛴다(기본: 남은 한도 30% 미만이면 거절).
+used=$(rcli GET "quota:busapi:$day")
+if [ "${used:-0}" -gt $((${BUS_API_DAILY_LIMIT:-1000} * (95 - ${NOW_MIN_QUOTA_PERCENT:-30}) / 100)) ]; then
+    step "/now 확인 건너뜀(오늘 도착 조회 ${used}회)"
+else
+    step "/now $stop $route 두 번: 두 번째는 캐시로 답함"
+    rcli DEL "arrivals:$stop" >/dev/null
+    calls=$(bus_calls)
+    say "/now $stop $route"
+    say "/now $stop $route"
+    [ "$(now_used)" = 2 ] || fail "/now 횟수 카운터 $(now_used)(2여야 함, 봇 로그: docker logs $p-api-1)"
+    [ $(($(bus_calls) - calls)) = 1 ] || fail "/now 두 번에 버스 API 호출 $(($(bus_calls) - calls))회(1회여야 함)"
+    if [ -n "${FAKE_TELEGRAM_URL:-}" ]; then
+        curl -fsS "$FAKE_TELEGRAM_URL/messages" | grep -q "🚌 ${route}번 · 서울역버스환승센터: 첫차 2정거장 전" || fail "/now 답장이 없음"
+    fi
+fi
+alerts_before=$(alerts)
+
+step "웹훅으로 /new 대화: 정류소 번호 $stop → ${route}번 → 매일 00:00~24:00 → 3정거장 전 → 등록"
 say /cancel
 say /new
-say 서울역
-press "stop:$stop"
+say "$stop"
 press "route:$route"
 press days:all
 say 00:00

@@ -41,6 +41,9 @@ func StatKey(name string, t time.Time) string {
 	return "stat:" + name + ":" + t.UTC().Format("200601021504")
 }
 
+// NowCountKey는 그날(서울) 봇이 답한 「지금 보기」(/now) 수다. 관리 대시보드가 읽는다.
+func NowCountKey(date string) string { return "now:count:" + date }
+
 func (e *Engine) stat(ctx context.Context, name string) {
 	k := StatKey(name, time.Now())
 	pipe := e.RDB.Pipeline()

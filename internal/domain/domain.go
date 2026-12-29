@@ -152,6 +152,37 @@ func Message(routeNo, stopName string, remainingStops, minutes int) string {
 	}
 }
 
+// NowMessage는 「지금 보기」 답이다: 그 노선의 가장 가까운 버스 두 대.
+// "🚌 146번 · 강남역: 첫차 4정거장 전(약 7분), 다음 차 9정거장 전(약 18분)"
+func NowMessage(routeNo, stopName string, arrivals []Arrival) string {
+	var buses []Arrival
+	for _, a := range arrivals {
+		if a.RouteNo == routeNo {
+			buses = append(buses, a)
+		}
+	}
+	head := fmt.Sprintf("🚌 %s · %s: ", RouteLabel(routeNo), stopName)
+	if len(buses) == 0 {
+		return head + "지금 오고 있는 버스가 없어요."
+	}
+	slices.SortStableFunc(buses, func(a, b Arrival) int { return a.RemainingStops - b.RemainingStops })
+	var parts []string
+	for i, name := range []string{"첫차", "다음 차"} {
+		if i >= len(buses) {
+			break
+		}
+		where := fmt.Sprintf("%d정거장 전", buses[i].RemainingStops)
+		if buses[i].RemainingStops <= 1 { // Message와 같은 기준
+			where = "곧 도착"
+		}
+		if buses[i].Minutes > 0 {
+			where += fmt.Sprintf("(약 %d분)", buses[i].Minutes)
+		}
+		parts = append(parts, name+" "+where)
+	}
+	return head + strings.Join(parts, ", ")
+}
+
 // 노선 이름 = 번호 + 구분. 서울 버스 API의 노선명(busRouteNm, rtNm)은 경기·인천 노선에 지역을 붙이고
 // ("9303하남", "2000-1남양주", "1007(예약)화성", "M4403화성", "P9201(퇴근)용인"), 서울 노선 일부에 출근·퇴근 같은 구분을 붙인다("8442출근").
 // 안내용 이름(busRouteAbrv)은 "9303"으로 지역이 없어 같은 번호의 다른 지역 노선을 구분하지 못한다(1000고양·1000구리).

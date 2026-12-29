@@ -26,6 +26,7 @@ import (
 	"github.com/dkan56-hub/bus-alarm/internal/api"
 	"github.com/dkan56-hub/bus-alarm/internal/bot"
 	"github.com/dkan56-hub/bus-alarm/internal/config"
+	"github.com/dkan56-hub/bus-alarm/internal/engine"
 )
 
 const pollWait = 25 * time.Second
@@ -61,11 +62,17 @@ func main() {
 	switch mode := config.Str("TELEGRAM_UPDATES", "off"); mode {
 	case "off":
 	case "polling", "webhook":
-		b := &bot.Bot{Store: store, RDB: rdb, TG: &telegram.Client{
-			BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"),
-			Token:   config.Must("TELEGRAM_BOT_TOKEN"),
-			HTTP:    &http.Client{Timeout: pollWait + 15*time.Second}, // long polling 대기보다 길게
-		}}
+		// 「지금 보기」(/now)는 엔진의 조회 코드(정류소 캐시, 하루 한도 카운터)를 그대로 쓴다. 엔진을 돌리지는 않는다.
+		bus, _ := engine.BusFromEnv(&http.Client{Timeout: 10 * time.Second})
+		b := &bot.Bot{Store: store, RDB: rdb,
+			Engine:             engine.New(engine.ConfigFromEnv(), rdb, store, bus, nil),
+			NowDailyLimit:      config.Int("NOW_DAILY_LIMIT", bot.DefaultNowDailyLimit),
+			NowMinQuotaPercent: config.Int("NOW_MIN_QUOTA_PERCENT", bot.DefaultNowMinQuotaPercent),
+			TG: &telegram.Client{
+				BaseURL: config.Str("TELEGRAM_API_URL", "https://api.telegram.org"),
+				Token:   config.Must("TELEGRAM_BOT_TOKEN"),
+				HTTP:    &http.Client{Timeout: pollWait + 15*time.Second}, // long polling 대기보다 길게
+			}}
 		if mode == "polling" {
 			go b.Poll(ctx, pollWait)
 			break

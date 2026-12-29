@@ -106,6 +106,7 @@ type Dashboard struct {
 	BusAPI struct {
 		Used  int64 `json:"used"`
 		Limit int64 `json:"limit"`
+		Now   int64 `json:"now"` // 오늘 봇의 「지금 보기」(/now) 수. 캐시로 답한 것도 센다
 	} `json:"busApi"`
 	Hourly [24]int `json:"hourly"` // 오늘(서울) 시간대별 발송 수
 	Engine struct {
@@ -188,11 +189,14 @@ FROM deliveries WHERE result = 'sent' AND service_date = $1::date GROUP BY 1`, t
 	}
 
 	// Redis: 호출 한도 카운터, 큐, 하트비트, 스케줄 잠금, 분 단위 통계.
-	used, err := s.RDB.Get(ctx, "quota:busapi:"+today).Int64()
+	used, err := s.RDB.Get(ctx, engine.QuotaKey(today)).Int64()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		return nil, err
 	}
 	d.BusAPI.Used, d.BusAPI.Limit = min(used, s.DailyLimit), s.DailyLimit // 한도를 넘은 시도도 카운터에 더해진다
+	if d.BusAPI.Now, err = s.RDB.Get(ctx, engine.NowCountKey(today)).Int64(); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
 	for stream, dst := range map[string]*int64{engine.PollStream: &d.Engine.PollWaiting, engine.SendStream: &d.Engine.SendWaiting} {
 		lag, pending, err := redis.Backlog(ctx, s.RDB, stream, engine.Group)
 		if err != nil && !strings.Contains(err.Error(), "no such key") {
